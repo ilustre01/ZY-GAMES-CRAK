@@ -7,6 +7,7 @@ import {
   validateLanServerUrl,
 } from './frontendHelpers';
 import type { GameRecord, LibraryEntry } from './types';
+import { resolveApiBaseUrl } from '../utils/api';
 
 const sampleGames: GameRecord[] = [
   {
@@ -104,4 +105,20 @@ test('validateLanServerUrl normalizes valid URLs and rejects invalid ones', () =
 
   const bad = validateLanServerUrl('ftp://192.168.1.10');
   assert.equal(bad.valid, false);
+});
+
+
+test('API endpoint selects the LAN server for packaged Tauri and preserves browser origins', () => {
+  assert.equal(
+    resolveApiBaseUrl('http://tauri.localhost', 'http:', 'tauri.localhost'),
+    'http://127.0.0.1:3000'
+  );
+  assert.equal(
+    resolveApiBaseUrl('http://localhost:3000', 'http:', 'localhost'),
+    'http://localhost:3000'
+  );
+  assert.equal(
+    resolveApiBaseUrl('http://tauri.localhost', 'http:', 'tauri.localhost', 'http://192.168.1.25:3000'),
+    'http://192.168.1.25:3000'
+  );
 });

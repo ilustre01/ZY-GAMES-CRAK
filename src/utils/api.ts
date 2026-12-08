@@ -1,3 +1,82 @@
+const API_SERVER_STORAGE_KEY = 'zy-crak-server-url';
+const DEFAULT_LOCAL_SERVER = 'http://127.0.0.1:3000';
+
+/**
+ * Resolve the API endpoint for browser and packaged Tauri builds.
+ * A packaged Tauri WebView has its own origin, so relative /api requests
+ * must be directed to the separately installed LAN server.
+ */
+export function resolveApiBaseUrl(
+  origin: string,
+  protocol: string,
+  hostname: string,
+  savedUrl?: string | null
+): string {
+  const saved = (savedUrl || '').trim();
+  if (saved) {
+    try {
+      const parsed = new URL(saved);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore an invalid stored value and fall back to a safe endpoint.
+    }
+  }
+
+  if (protocol === 'tauri:' || protocol === 'asset:' || hostname === 'tauri.localhost') {
+    return DEFAULT_LOCAL_SERVER;
+  }
+
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return DEFAULT_LOCAL_SERVER;
+  }
+}
+
+export function getApiBaseUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_LOCAL_SERVER;
+
+  let savedUrl: string | null = null;
+  try {
+    savedUrl = window.localStorage.getItem(API_SERVER_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable in restricted WebView profiles.
+  }
+
+  return resolveApiBaseUrl(
+    window.location.origin,
+    window.location.protocol,
+    window.location.hostname,
+    savedUrl
+  );
+}
+
+export function saveApiBaseUrl(url: string): void {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('La dirección del servidor debe usar http:// o https://.');
+  }
+
+  try {
+    window.localStorage.setItem(API_SERVER_STORAGE_KEY, parsed.origin);
+  } catch {
+    throw new Error('No se pudo guardar la dirección del servidor en este dispositivo.');
+  }
+}
+
+export function apiUrl(path: string): string {
+  return new URL(path, `${getApiBaseUrl()}/`).toString();
+}
+
+export function apiWebSocketUrl(token?: string | null): string {
+  const url = new URL('/ws', `${getApiBaseUrl()}/`);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (token) url.searchParams.set('token', token);
+  return url.toString();
+}
+
 export async function apiRequest<T>(
   path: string,
   options: {
@@ -14,7 +93,7 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(apiUrl(path), {
     method: options.method || 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

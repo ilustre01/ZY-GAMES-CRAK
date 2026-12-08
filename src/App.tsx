@@ -15,7 +15,7 @@ import type {
   TournamentRecord,
   UserProfile,
 } from './core/types';
-import { apiRequest, sha256Buffer } from './utils/api';
+import { apiRequest, apiUrl, apiWebSocketUrl, getApiBaseUrl, saveApiBaseUrl, sha256Buffer } from './utils/api';
 import { AdminView } from './components/AdminView';
 import { ArenaView } from './components/ArenaView';
 import { CrakIntro } from './components/CrakIntro';
@@ -44,9 +44,7 @@ export default function App() {
   const [adminClaimed, setAdminClaimed] = useState(true);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
 
-  const [lanServerUrl, setLanServerUrl] = useState(
-    typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000'
-  );
+  const [lanServerUrl, setLanServerUrl] = useState(getApiBaseUrl());
   const [installRootDir, setInstallRootDir] = useState('C:\\ZyCrakGames');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -203,9 +201,7 @@ export default function App() {
   }, [loadPublicData]);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(apiWebSocketUrl(token));
 
     ws.onmessage = (event) => {
       try {
@@ -234,7 +230,7 @@ export default function App() {
     };
 
     return () => ws.close();
-  }, [token]);
+  }, [token, lanServerUrl]);
 
   async function executeChunkedDownload(task: DownloadTask, authToken: string) {
     const chunkSize = 65536;
@@ -242,7 +238,7 @@ export default function App() {
     const chunks: Uint8Array[] = [];
 
     if (offset > 0 && offset < task.totalBytes) {
-      const priorRes = await fetch(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`, {
+      const priorRes = await fetch(apiUrl(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`), {
         headers: { Authorization: `Bearer ${authToken}`, Range: `bytes=0-${offset - 1}` },
       });
       if (priorRes.ok) chunks.push(new Uint8Array(await priorRes.arrayBuffer()));
@@ -251,7 +247,7 @@ export default function App() {
     while (offset < task.totalBytes) {
       if (pausedDownloadsRef.current.has(task.id)) return;
       const end = Math.min(task.totalBytes - 1, offset + chunkSize - 1);
-      const res = await fetch(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`, {
+      const res = await fetch(apiUrl(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`), {
         headers: { Authorization: `Bearer ${authToken}`, Range: `bytes=${offset}-${end}` },
       });
       if (!res.ok) throw new Error('Error al transferir bloque desde ZY CRAK SERVER.');
@@ -715,8 +711,10 @@ export default function App() {
               telemetry={telemetry}
               packageModules={packageModules}
               onUpdateSettings={(nextUrl, nextRoot) => {
+                saveApiBaseUrl(nextUrl);
                 setLanServerUrl(nextUrl);
                 setInstallRootDir(nextRoot);
+                void loadPublicData();
                 pushNotification('Ajustes LAN actualizados', `Endpoint: ${nextUrl}`, 'system');
               }}
               onOpenAdmin={() => setActiveScreen('admin')}

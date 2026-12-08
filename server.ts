@@ -42,6 +42,43 @@ const PORT = Number(process.env.PORT || 3000);
 const STARTED_AT = Date.now();
 
 const app = express();
+
+// The desktop WebView has a different origin from the LAN API. Permit only
+// Tauri's local origins by default; add trusted origins explicitly through
+// ZY_CRAK_ALLOWED_ORIGINS (comma-separated) when remote desktop clients need it.
+const desktopAllowedOrigins = new Set([
+  'tauri://localhost',
+  'http://tauri.localhost',
+  'https://tauri.localhost',
+]);
+const configuredAllowedOrigins = new Set(
+  (process.env.ZY_CRAK_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+);
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const isAllowedOrigin =
+    !origin || desktopAllowedOrigins.has(origin) || configuredAllowedOrigins.has(origin);
+
+  if (origin && isAllowedOrigin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Length, Content-Range');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(isAllowedOrigin ? 204 : 403);
+    return;
+  }
+
+  next();
+});
+
 app.use(express.json({ limit: '2mb' }));
 
 // Limitador de tasa en memoria para proteger endpoints locales frente a abuso

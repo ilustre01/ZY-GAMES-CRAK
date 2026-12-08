@@ -37,3 +37,25 @@
 ## 6. Operación Sin Internet y Licencias
 - Activa el **Control Maestro de Acceso a Internet** en **ZY CRAK ADMIN** en modo **LAN Puro** para aislar el tráfico saliente manteniendo todos los servicios locales intactos.
 - Respeta siempre las licencias legítimas de videojuegos comerciales: ZY CRAK STORE y sus adaptadores (incluyendo Minecraft PaperMC LAN y GTA OpenMP/FiveM Bridge) verifican y distribuyen configuraciones, paquetes libres o copias debidamente autorizadas.
+
+
+## 7. Compilación y verificación de instaladores Windows (MSI + NSIS)
+
+El lanzador de escritorio es un cliente Tauri 2. Los instaladores MSI y NSIS instalan ese cliente; **no incluyen el nodo servidor ni archivos de videojuegos**. Instala y arranca primero ZY CRAK SERVER en el equipo maestro con los pasos de la sección 2. El cliente empaquetado usa por defecto `http://127.0.0.1:3000`; si el servidor está en otro equipo, cambia la dirección en **CRAK SETTINGS** a la IP LAN del equipo maestro.
+
+En un entorno Windows 10/11 de 64 bits con Rust MSVC, Microsoft C++ Build Tools, WebView2, WiX Toolset v3, NSIS y la característica opcional VBScript habilitada para crear MSI:
+
+```powershell
+bun install --frozen-lockfile
+bun run lint
+bun run test
+bun run build
+cargo install tauri-cli --locked
+Push-Location platforms\zy-crak-launcher-tauri
+cargo tauri build --bundles msi,nsis
+Pop-Location
+```
+
+Los paquetes se generan en `platforms\zy-crak-launcher-tauri\src-tauri\target\release\bundle\msi` y `...\bundle\nsis`. El workflow **Windows Desktop Installers** repite las comprobaciones en Windows Server 2022, instala y desinstala ambos formatos en el runner y publica los instaladores junto con sus hashes SHA-256 como artefacto de GitHub Actions.
+
+La verificación de CI comprueba el empaquetado y el ciclo de instalación/desinstalación del cliente. La prueba final en un PC de escritorio real debe hacerse con el servidor LAN activo y un paquete de prueba del que tengas autorización de uso y distribución; esta prueba no se puede afirmar completada hasta ejecutarla en ese equipo.

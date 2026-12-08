@@ -1,0 +1,94 @@
+name: Windows Desktop Installers
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-installers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-smoke-test:
+    name: Build MSI and NSIS on Windows
+    runs-on: windows-2022
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up stable Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Verify Windows packaging tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($tool in @('candle.exe', 'light.exe', 'makensis.exe')) {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+              throw "No se encontró $tool en el runner Windows. Se necesita WiX Toolset v3 y NSIS."
+            }
+          }
+          rustc --version
+          cargo --version
+          bun --version
+
+      - name: Install JavaScript dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript validation
+        run: bun run lint
+
+      - name: Run unit tests
+        run: bun run test
+
+      - name: Build production frontend
+        run: bun run build
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked
+
+      - name: Build Windows MSI and NSIS installers
+        shell: pwsh
+        run: |
+          Push-Location platforms/zy-crak-launcher-tauri
+          try {
+            cargo tauri build --bundles msi,nsis
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Install, verify, and uninstall both packages
+        shell: pwsh
+        run: |
+          ./scripts/windows/verify-desktop-installers.ps1 -BundleDirectory "platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle"
+
+      - name: Upload Windows installers and SHA-256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZY-GAMES-CRAK-Windows-Installers
+          path: |
+            platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/msi/*.msi
+            platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/nsis/*-setup.exe
+            platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
