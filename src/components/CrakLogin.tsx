@@ -4,6 +4,8 @@ import type { UserProfile } from '../core/types';
 import { apiRequest } from '../utils/api';
 
 interface CrakLoginProps {
+  lanServerUrl: string;
+  onServerUrlChange: (nextUrl: string) => void;
   adminClaimed: boolean;
   envPasscodeConfigured: boolean;
   onAuthenticated: (token: string, user: UserProfile) => void;
@@ -12,6 +14,8 @@ interface CrakLoginProps {
 }
 
 export function CrakLogin({
+  lanServerUrl,
+  onServerUrlChange,
   adminClaimed,
   envPasscodeConfigured,
   onAuthenticated,
@@ -158,6 +162,22 @@ export function CrakLogin({
           )}
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="login-lan-server" className="block text-xs font-medium text-[#CBD5E1]">
+                Servidor ZY CRAK SERVER (LAN)
+              </label>
+              <input
+                id="login-lan-server"
+                type="url"
+                required
+                value={lanServerUrl}
+                onChange={(e) => onServerUrlChange(e.target.value)}
+                placeholder="http://192.168.1.10:3000"
+                autoComplete="url"
+                className="mt-1.5 w-full rounded-lg border border-white/15 bg-[#07090B] px-3.5 py-2.5 font-mono-tabular text-xs text-white placeholder-[#64748B] focus:border-[#39FF14] focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-[#64748B]">En el mismo PC puedes usar http://127.0.0.1:3000. Para otro equipo, introduce la IP LAN del servidor.</p>
+            </div>
             <div>
               <label htmlFor="login-username" className="block text-xs font-medium text-[#CBD5E1]">
                 Usuario LAN
