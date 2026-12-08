@@ -23,7 +23,7 @@ $manifest | Set-Content -Path $manifestPath -Encoding utf8
 Write-Host "Artefactos encontrados y hash SHA-256 calculado:" -ForegroundColor Green
 $manifest | ForEach-Object { Write-Host "  $_" }
 
-# NSIS: install into a disposable directory, confirm the app executable, then uninstall.
+# NSIS install/uninstall smoke test.
 $nsisInstallDir = Join-Path $env:RUNNER_TEMP 'zy-crak-nsis-smoke'
 if (Test-Path $nsisInstallDir) { Remove-Item -Path $nsisInstallDir -Recurse -Force }
 $nsisResult = Start-Process -FilePath $nsis.FullName -ArgumentList @('/S', "/D=$nsisInstallDir") -Wait -PassThru
@@ -39,27 +39,58 @@ $nsisUninstallResult = Start-Process -FilePath $nsisUninstaller.FullName -Argume
 if ($nsisUninstallResult.ExitCode -ne 0) { throw "La desinstalación NSIS terminó con código $($nsisUninstallResult.ExitCode)." }
 if (Test-Path $nsisInstallDir) { Remove-Item -Path $nsisInstallDir -Recurse -Force -ErrorAction SilentlyContinue }
 
-# MSI: install quietly, locate its Windows uninstall registration, then uninstall by product code.
-& msiexec.exe /i $msi.FullName /qn /norestart
-$msiInstallExitCode = $LASTEXITCODE
-if ($msiInstallExitCode -notin @(0, 3010)) { throw "La instalación MSI terminó con código $msiInstallExitCode." }
+# MSI: Start-Process returns the actual native exit code.
+# Save verbose Windows Installer logs for diagnostics if installation fails.
+$msiExe = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+$msiInstallLog = Join-Path $env:RUNNER_TEMP 'zy-crak-msi-install.log'
+$msiInstallArgs = @('/i', ('"' + $msi.FullName + '"'), '/qn', '/norestart', '/L*v', ('"' + $msiInstallLog + '"'))
+$msiInstallProcess = Start-Process -FilePath $msiExe -ArgumentList $msiInstallArgs -Wait -PassThru
 
+if ($msiInstallProcess.ExitCode -notin @(0, 3010)) {
+  Write-Host "Windows Installer devolvió código $($msiInstallProcess.ExitCode)." -ForegroundColor Red
+  if (Test-Path $msiInstallLog) {
+    Write-Host 'Últimas líneas del registro MSI:' -ForegroundColor Yellow
+    Get-Content -Path $msiInstallLog -Tail 100
+  }
+  throw "La instalación MSI terminó con código $($msiInstallProcess.ExitCode). Registro: $msiInstallLog"
+}
+
+# MSI may register under either the machine or current-user uninstall hive.
 $uninstallRegistryPaths = @(
   'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+  'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
 )
 $installedEntry = Get-ItemProperty -Path $uninstallRegistryPaths -ErrorAction SilentlyContinue |
   Where-Object { $_.DisplayName -like '*ZY GAMES CRAK*' } | Select-Object -First 1
-if (-not $installedEntry) { throw 'MSI finalizó, pero la aplicación no apareció en el registro de desinstalación de Windows.' }
+
+if (-not $installedEntry) {
+  if (Test-Path $msiInstallLog) {
+    Write-Host 'Registro MSI para investigar la ausencia de entrada de desinstalación:' -ForegroundColor Yellow
+    Get-Content -Path $msiInstallLog -Tail 100
+  }
+  throw 'MSI terminó correctamente, pero la aplicación no apareció en las entradas de desinstalación de Windows.'
+}
 
 $productCodeMatch = [regex]::Match([string]$installedEntry.UninstallString, '\{[0-9A-Fa-f-]{36}\}')
 if (-not $productCodeMatch.Success) {
   $productCodeMatch = [regex]::Match([string]$installedEntry.PSChildName, '^\{[0-9A-Fa-f-]{36}\}$')
 }
-if (-not $productCodeMatch.Success) { throw 'No se pudo determinar el ProductCode MSI para completar la desinstalación.' }
+if (-not $productCodeMatch.Success) {
+  throw 'No se pudo determinar el ProductCode MSI para completar la desinstalación.'
+}
 
-& msiexec.exe /x $productCodeMatch.Value /qn /norestart
-$msiUninstallExitCode = $LASTEXITCODE
-if ($msiUninstallExitCode -notin @(0, 3010)) { throw "La desinstalación MSI terminó con código $msiUninstallExitCode." }
+$msiUninstallLog = Join-Path $env:RUNNER_TEMP 'zy-crak-msi-uninstall.log'
+$msiUninstallArgs = @('/x', $productCodeMatch.Value, '/qn', '/norestart', '/L*v', ('"' + $msiUninstallLog + '"'))
+$msiUninstallProcess = Start-Process -FilePath $msiExe -ArgumentList $msiUninstallArgs -Wait -PassThru
+
+if ($msiUninstallProcess.ExitCode -notin @(0, 3010)) {
+  Write-Host "Windows Installer devolvió código $($msiUninstallProcess.ExitCode) al desinstalar." -ForegroundColor Red
+  if (Test-Path $msiUninstallLog) {
+    Write-Host 'Últimas líneas del registro de desinstalación MSI:' -ForegroundColor Yellow
+    Get-Content -Path $msiUninstallLog -Tail 100
+  }
+  throw "La desinstalación MSI terminó con código $($msiUninstallProcess.ExitCode). Registro: $msiUninstallLog"
+}
 
 Write-Host 'Prueba de instalación y desinstalación MSI/NSIS completada correctamente.' -ForegroundColor Green
