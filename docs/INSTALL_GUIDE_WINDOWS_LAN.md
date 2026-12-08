@@ -69,7 +69,29 @@ Nginx está configurado actualmente para HTTP en el puerto 80; no hay TLS habili
 - **Flutter/Android:** hay código Dart inicial, pero el directorio todavía no constituye una aplicación Android completa verificada ni un APK listo para distribuir.
 - **Sunshine/Moonlight:** la configuración y el registro de sesiones son iniciales; el emparejamiento real debe verificarse por separado.
 
-## 6. Catálogo y licencias
+## 6. Construir ZY CRAK LAUNCHER (Windows)
+
+En el PC Windows de desarrollo, instala Node.js 22.12+, Rust stable, Visual Studio Build Tools con el componente de C++ para escritorio y WebView2 Runtime.
+
+Desde la raíz del repositorio:
+
+```powershell
+npm install
+npm run launcher:install
+npm run launcher:dev
+```
+
+Para crear los paquetes de escritorio:
+
+```powershell
+npm run launcher:build
+```
+
+Tauri configura como objetivos de bundle MSI y NSIS. Los artefactos se esperan en `platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/`. La compilación de paquetes Windows todavía debe confirmarse en un equipo Windows con todos esos prerequisitos; la CI valida `cargo test` del launcher.
+
+En CRAK LOGIN, configura el servidor LAN: `http://127.0.0.1:3000` si el servidor está en el mismo PC, o la IP privada del servidor si está en otro equipo. La dirección queda guardada para los siguientes arranques.
+
+## 7. Catálogo y licencias
 
 Los archivos `.zycrak.bin` generados al iniciar son paquetes sintéticos para probar el transporte y la interfaz. **No son juegos, instaladores ni copias jugables.** Para publicar un juego, añade archivos reales que tengas derecho a distribuir, manifiestos de archivos, hashes y un adaptador de instalación probado.
 
