@@ -938,6 +938,8 @@ app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) =>
     adapterType: String(game.adapter_type),
     executable: String(game.executable_name),
     installPath: sanitized.safeInstallPath,
+    installedVersion: String(entry.installed_version),
+    expectedSha256: String((JSON.parse(String(game.manifest_json)) as { manifestSha256?: string }).manifestSha256 || ''),
     args: sanitized.safeArgs,
     commandPreview: `"${sanitized.safeInstallPath}\\\\${String(game.executable_name)}" ${sanitized.safeArgs.join(' ')}`.trim(),
   });
