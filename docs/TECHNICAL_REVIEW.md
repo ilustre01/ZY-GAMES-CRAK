@@ -72,6 +72,7 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Required a separate first-admin bootstrap code of at least 16 characters.
 - Moved browser byte formatting into a browser-safe module and removed Node-only imports from the React library/download components.
 - Changed the launch endpoint to return a preparation preview without claiming that a game process started.
+- Moved the six launcher artwork files into Vite's `public/assets/images` path and updated catalog/login/intro URLs for production builds.
 - Clarified that the 200-client test is a read-only API smoke test.
 - Aligned esbuild with the peer range required by Vite 8 after the first CI run exposed a dependency conflict.
 
