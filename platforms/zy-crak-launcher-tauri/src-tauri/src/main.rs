@@ -77,7 +77,8 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
     };
 
     let node_exe = resource_root.join("node.exe");
-    let server_script = resource_root.join("server.cjs");
+    let server_script_name = "./server.cjs";
+    let server_script_path = resource_root.join("server.cjs");
 
     let app_data = match app.path().app_data_dir() {
         Ok(path) => path,
@@ -125,7 +126,7 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
         );
     }
 
-    if !node_exe.is_file() || !server_script.is_file() {
+    if !node_exe.is_file() || !server_script_path.is_file() {
         return (
             startup_failure(
                 format!(
@@ -138,7 +139,7 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
         );
     }
 
-    let stdout = match File::create(&log_path) {
+    let mut stdout = match File::create(&log_path) {
         Ok(file) => file,
         Err(error) => {
             return (
@@ -147,6 +148,12 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
             );
         }
     };
+    // Log the exact launch context to make Windows path issues diagnosable.
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Node: {}", node_exe.display());
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Working directory: {}", resource_root.display());
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Entry point: {}", server_script_name);
+    let _ = stdout.flush();
+
     let stderr = match stdout.try_clone() {
         Ok(file) => file,
         Err(error) => {
@@ -159,7 +166,8 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
 
     let mut command = Command::new(&node_exe);
     command
-        .arg(&server_script)
+        // Resolve the entry point from current_dir rather than passing an absolute C:\\ path.
+        .arg(server_script_name)
         .current_dir(&resource_root)
         .env("NODE_ENV", "production")
         .env("PORT", SERVER_PORT.to_string())

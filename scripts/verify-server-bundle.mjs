@@ -8,11 +8,12 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const resourceDir = path.join(repoRoot, 'platforms', 'zy-crak-launcher-tauri', 'src-tauri', 'resources');
 const nodeExe = path.join(resourceDir, 'node.exe');
-const serverScript = path.join(resourceDir, 'server.cjs');
+const serverScriptPath = path.join(resourceDir, 'server.cjs');
+const serverScript = './server.cjs';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zy-crak-server-ci-'));
 const port = 32173;
 
-for (const file of [nodeExe, serverScript, path.join(resourceDir, 'dist', 'index.html')]) {
+for (const file of [nodeExe, serverScriptPath, path.join(resourceDir, 'dist', 'index.html')]) {
   if (!fs.existsSync(file)) throw new Error(`Falta un recurso obligatorio del servidor: ${file}`);
 }
 
