@@ -79,7 +79,7 @@ export function CrakLogin({
 
             <div className="mt-6 flex items-center gap-3">
               <img
-                src="/src/assets/images/zy_crak_logo_1796707082899.jpg"
+                src="/assets/images/zy_crak_logo_1796707082899.jpg"
                 alt="ZY GAMES CRAK"
                 referrerPolicy="no-referrer"
                 className="h-11 w-11 rounded-lg border border-white/15 object-cover"
