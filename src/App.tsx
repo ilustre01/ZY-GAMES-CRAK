@@ -441,6 +441,8 @@ export default function App() {
         adapterType: string;
         executable: string;
         installPath: string;
+        installedVersion: string;
+        expectedSha256: string;
         args: string[];
       }>('/api/library/launch', {
         method: 'POST',
@@ -448,7 +450,10 @@ export default function App() {
         body: { gameId },
       });
       const processId = await launchGameWithTauri({
+        installRoot: installRootDir,
         installDir: prepared.installPath,
+        expectedVersion: prepared.installedVersion,
+        expectedPackageSha256: prepared.expectedSha256,
         executableName: prepared.executable,
         adapterType: prepared.adapterType,
         args: prepared.args,
