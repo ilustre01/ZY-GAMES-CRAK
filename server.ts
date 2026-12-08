@@ -857,29 +857,9 @@ app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) =>
   );
 
   if (nextStatus === 'completed') {
-    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(String(download.game_id)) as
-      | Record<string, unknown>
-      | undefined;
-
-    if (game) {
-      const installPath = `C:\\\\ZyCrakGames\\\\${String(game.slug)}`;
-      // The game enters the user's library as downloaded, but NOT installed.
-      // Installation is only true after a future native client writes and verifies
-      // the package on that device.
-      db.prepare(`
-        INSERT OR IGNORE INTO library_entries (
-          user_id, game_id, installed, install_path, custom_args, play_time_minutes,
-          last_played_at, is_favorite, installed_version, integrity_status
-        ) VALUES (?, ?, 0, ?, ?, 0, NULL, 0, ?, 'needs_repair')
-      `).run(
-        req.user!.sub,
-        String(download.game_id),
-        installPath,
-        String(game.default_launch_args),
-        String(game.version)
-      );
-      db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(String(download.game_id));
-    }
+    // Count the completed transfer, but do not create an installed library entry.
+    // The client currently downloads into browser memory and has no disk installer.
+    db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(String(download.game_id));
   }
 
   res.json({
