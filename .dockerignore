@@ -1,0 +1,12 @@
+.git
+.github
+node_modules
+dist
+coverage
+zy-crak-data
+.env
+.env.*
+!.env.example
+*.log
+platforms/**/target
+platforms/**/build
