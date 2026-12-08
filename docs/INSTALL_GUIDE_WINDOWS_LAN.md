@@ -1,39 +1,76 @@
-# Guía Oficial de Instalación y Operación LAN — ZY GAMES CRAK
+# Guía de instalación y operación LAN — ZY GAMES CRAK
 
 > **NO SOMOS JUGADORES NORMALES. SOMOS CRAKS.** — *YOUR LOCAL GAMING UNIVERSE.*
 
-## 1. Requisitos del Servidor Maestro (Windows 10)
-- **Sistema Operativo**: Windows 10 Pro / Home 64-bit
-- **CPU / RAM / GPU**: Intel Core i5 · 32 GB RAM · NVIDIA GTX 1660 (NVENC para streaming)
-- **Almacenamiento**: 2 TB HDD/NVMe para biblioteca de juegos, manifiestos SHA-256 y backups
-- **Red**: Conexión Ethernet directa al router local (IP estática recomendada, ej. `192.168.1.10`)
+## 1. Requisitos actuales
 
-## 2. Instalación Rápida en Windows 10 (Sin Docker)
-1. Abre PowerShell como Administrador en la carpeta raíz del proyecto.
+- Windows 10/11 de 64 bits.
+- Node.js 22.12 o superior y npm.
+- 32 GB de RAM recomendados para el servidor de desarrollo doméstico.
+- Conexión Ethernet al router local.
+- Directorio persistente para `zy-crak-data`.
+
+**Estado de la arquitectura:** el servidor activo es Express + Vite + SQLite (`node:sqlite`). Las migraciones PostgreSQL y el directorio NestJS son trabajo de integración futura; Redis tampoco está conectado al runtime actual.
+
+## 2. Instalación en Windows
+
+1. Abre PowerShell en la raíz del repositorio.
 2. Ejecuta:
+
    ```powershell
    .\scripts\windows\install.ps1
+   ```
+
+3. Edita el archivo `.env` recién creado y define valores largos y únicos para:
+   - `ZY_CRAK_ADMIN_PASSCODE`
+   - `ZY_CRAK_JWT_SECRET`
+
+4. Inicia el servidor:
+
+   ```powershell
    .\scripts\windows\start.ps1
    .\scripts\windows\health-check.ps1
    ```
-3. Abre en tu navegador `http://localhost:3000` (o desde cualquier PC/Android en la LAN usando `http://192.168.1.10:3000`) y reclama la cuenta **Administrador Maestro** en **ZY CRAK ADMIN**.
 
-## 3. Despliegue Completo con Docker Compose + PostgreSQL + Redis + Nginx
-1. Copia `.env.example` a `.env` y define `ZY_CRAK_ADMIN_PASSCODE`.
-2. Ejecuta las migraciones SQL de `database/migrations/` (automático al iniciar `postgres:16`).
-3. Inicia la pila completa:
+5. Abre `http://localhost:3000`. En otros dispositivos de la misma LAN, utiliza la IP local del servidor y el puerto 3000, por ejemplo `http://192.168.1.10:3000`.
+
+**Seguridad:** no dejes vacío el passcode de administrador. Si no está configurado, el primer cliente que alcance el servidor podría reclamar la cuenta de administrador. No expongas los puertos 3000/80 a Internet mediante port forwarding.
+
+## 3. Desarrollo y pruebas
+
+```powershell
+npm run dev
+npm run build
+npm run lint
+npm test
+```
+
+La prueba `npm run test:load` realiza 200 grupos concurrentes de solicitudes HTTP GET sin autenticación. Es una prueba de humo de lectura; no demuestra 200 sesiones autenticadas ni 200 partidas concurrentes.
+
+## 4. Docker Compose
+
+1. Copia `.env.example` a `.env`.
+2. Configura `ZY_CRAK_ADMIN_PASSCODE` y `ZY_CRAK_JWT_SECRET` con valores no vacíos.
+3. Desde la raíz del repositorio:
+
    ```bash
-   docker compose -f infra/docker-compose.yml up -d
+   docker compose --env-file .env -f infra/docker-compose.yml up --build -d
    ```
 
-## 4. Clientes Desktop (ZY CRAK LAUNCHER — Tauri 2) y Android (ZY CRAK ANDROID — Flutter)
-- **Windows Launcher**: `platforms/zy-crak-launcher-tauri/` (`cargo tauri build` genera el instalador `.msi`/`.exe` NSIS).
-- **Android APK**: `platforms/zy-crak-android-flutter/` (`flutter build apk --release` genera el APK conectable a la IP del router sin Internet).
+La imagen construye el frontend e instala las dependencias de Node. Los datos SQLite se conservan en el volumen `zy_crak_data`. La aplicación está disponible en los puertos 3000 y 80 de la LAN.
 
-## 5. Streaming LAN con Sunshine + Moonlight
-- Copia `infra/sunshine/sunshine.conf` en la carpeta de configuración de Sunshine en tu PC con GTX 1660.
-- Desde la pestaña **Comunidad → Streaming & APK**, genera tu PIN de 4 dígitos e introdúcelo en Moonlight en Android o portátil.
+La primera construcción necesita acceso al registro de paquetes. Para uso offline, construye y conserva/exporta la imagen antes de desconectar el equipo de Internet.
 
-## 6. Operación Sin Internet y Licencias
-- Activa el **Control Maestro de Acceso a Internet** en **ZY CRAK ADMIN** en modo **LAN Puro** para aislar el tráfico saliente manteniendo todos los servicios locales intactos.
-- Respeta siempre las licencias legítimas de videojuegos comerciales: ZY CRAK STORE y sus adaptadores (incluyendo Minecraft PaperMC LAN y GTA OpenMP/FiveM Bridge) verifican y distribuyen configuraciones, paquetes libres o copias debidamente autorizadas.
+Nginx está configurado actualmente para HTTP en el puerto 80; no hay TLS habilitado en esta configuración.
+
+## 5. Estado de los clientes nativos
+
+- **Tauri/Windows:** hay comandos Rust iniciales para comprobar SHA-256, detectar carpetas y lanzar un ejecutable, pero el frontend todavía no está conectado a ellos. No se considera listo un instalador Windows hasta que el proyecto compile y el flujo nativo se pruebe.
+- **Flutter/Android:** hay código Dart inicial, pero el directorio todavía no constituye una aplicación Android completa verificada ni un APK listo para distribuir.
+- **Sunshine/Moonlight:** la configuración y el registro de sesiones son iniciales; el emparejamiento real debe verificarse por separado.
+
+## 6. Catálogo y licencias
+
+Los archivos `.zycrak.bin` generados al iniciar son paquetes sintéticos para probar el transporte y la interfaz. **No son juegos, instaladores ni copias jugables.** Para publicar un juego, añade archivos reales que tengas derecho a distribuir, manifiestos de archivos, hashes y un adaptador de instalación probado.
+
+Respeta las licencias y protecciones de cada videojuego comercial. No se deben distribuir copias no autorizadas ni eliminar DRM.
