@@ -66,10 +66,9 @@ export function LibraryView({
   if (!isAuthenticated) {
     return (
       <div className="rounded-xl border border-white/10 bg-[#101419] p-12 text-center">
-        <h1 className="font-display text-3xl font-extrabold text-white">ZY CRAK LIBRARY & DOWNLOAD MANAGER</h1>
+        <h1 className="font-display text-3xl font-extrabold text-white">ZY CRAK LIBRARY & INSTALLER</h1>
         <p className="mx-auto mt-3 max-w-lg text-sm text-[#94A3B8]">
-          Inicia sesión con tu cuenta local de ZY GAMES CRAK para gestionar tus descargas verificadas por SHA-256,
-          instalaciones Windows/Android y tiempo jugado.
+          Inicia sesión con tu cuenta local de ZY GAMES CRAK para gestionar transferencias, instalaciones nativas Windows verificadas y tu biblioteca.
         </p>
         <button
           type="button"
@@ -88,7 +87,7 @@ export function LibraryView({
         <div>
           <h1 className="font-display text-4xl font-extrabold text-white">ZY CRAK LIBRARY</h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Biblioteca personal, adaptadores de ejecución Windows y gestor de descargas por bloques con SHA-256.
+            Biblioteca personal, instalaciones en disco Windows y verificación SHA-256 de paquetes y archivos extraídos.
           </p>
         </div>
 
@@ -118,7 +117,7 @@ export function LibraryView({
         <div className="rounded-xl border border-[#39FF14]/40 bg-[#39FF14]/10 p-4 font-mono-tabular text-xs text-[#E2E8F0]">
           <div className="flex items-center gap-2 font-semibold text-[#39FF14]">
             <Terminal className="h-4 w-4" />
-            <span>ZY CRAK LAUNCHER · Adaptador Ejecutado</span>
+            <span>ZY CRAK LAUNCHER · Estado del proceso</span>
           </div>
           <p className="mt-1 break-all">{launchFeedback}</p>
         </div>
@@ -243,6 +242,12 @@ export function LibraryView({
                     <span className="font-mono-tabular">v{entry?.installedVersion || game.version}</span>
                     <span aria-hidden="true">·</span>
                     <span>Adaptador: {game.adapterType}</span>
+                    {game.isDemoPackage && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-300">PAQUETE DEMO · SIN EJECUTABLE</span>
+                      </>
+                    )}
                     {entry && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -274,7 +279,11 @@ export function LibraryView({
                     <Heart className="h-4 w-4" />
                   </button>
 
-                  {entry?.installed ? (
+                  {entry?.installed && game.isDemoPackage ? (
+                    <span className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs font-semibold text-amber-200">
+                      Demo instalada · No jugable
+                    </span>
+                  ) : entry?.installed ? (
                     <>
                       <button
                         type="button"
@@ -324,7 +333,7 @@ export function LibraryView({
                       className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#39FF14]/60 bg-[#39FF14]/15 px-4 py-2 text-xs font-bold text-[#39FF14] hover:bg-[#39FF14] hover:text-[#07090B]"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      <span>Descargar e Instalar</span>
+                      <span>{game.isDemoPackage ? 'Instalar demo técnica' : 'Descargar e Instalar'}</span>
                     </button>
                   )}
                 </div>
