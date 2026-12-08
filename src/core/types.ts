@@ -27,6 +27,8 @@ export interface GameManifestFile {
 export interface GameManifest {
   version: string;
   manifestSha256: string;
+  packageFormat?: 'zip';
+  packageKind?: 'demo-fixture' | 'licensed';
   chunkSizeBytes: number;
   files: GameManifestFile[];
 }
@@ -55,6 +57,7 @@ export interface GameRecord {
   isMultiplayerLan: boolean;
   supportsStreaming: boolean;
   totalDownloads: number;
+  isDemoPackage?: boolean;
   manifest: GameManifest;
 }
 
@@ -91,7 +94,7 @@ export interface DownloadTask {
   gameId: string;
   gameTitle: string;
   version: string;
-  status: 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed';
+  status: 'queued' | 'downloading' | 'paused' | 'verifying' | 'installing' | 'completed' | 'failed';
   priority: number;
   bytesDownloaded: number;
   totalBytes: number;
