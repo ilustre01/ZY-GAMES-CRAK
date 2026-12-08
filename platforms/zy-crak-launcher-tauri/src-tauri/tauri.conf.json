@@ -40,6 +40,9 @@
       "nsis",
       "msi"
     ],
-    "publisher": "ZY GAMES CRAK"
+    "publisher": "ZY GAMES CRAK",
+    "icon": [
+      "icons/icon.ico"
+    ]
   }
 }
