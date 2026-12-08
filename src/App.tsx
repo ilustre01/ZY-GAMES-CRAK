@@ -45,10 +45,51 @@ export default function App() {
   const [adminClaimed, setAdminClaimed] = useState(true);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
 
-  const [lanServerUrl, setLanServerUrl] = useState(
-    typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000'
-  );
-  const [installRootDir, setInstallRootDir] = useState('C:\\ZyCrakGames');
+  const [lanServerUrl, setLanServerUrl] = useState(() => {
+    const fallback = typeof window !== 'undefined'
+      && (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+      && window.location.hostname.toLowerCase() !== 'tauri.localhost'
+      && !window.location.hostname.toLowerCase().endsWith('.tauri.localhost')
+        ? window.location.origin
+        : 'http://127.0.0.1:3000';
+    try {
+      const saved = window.localStorage.getItem('zy-crak-server-url')?.trim();
+      const initial = saved || fallback;
+      window.localStorage.setItem('zy-crak-server-url', initial);
+      return initial;
+    } catch {
+      return fallback;
+    }
+  });
+  const [installRootDir, setInstallRootDir] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('zy-crak-install-root')?.trim();
+      const initial = saved || 'C:\\ZyCrakGames';
+      window.localStorage.setItem('zy-crak-install-root', initial);
+      return initial;
+    } catch {
+      return 'C:\\ZyCrakGames';
+    }
+  });
+
+  function updateLanServerUrl(value: string) {
+    setLanServerUrl(value);
+    try {
+      window.localStorage.setItem('zy-crak-server-url', value);
+    } catch {
+      // The session can still use this URL if storage is unavailable.
+    }
+  }
+
+  function updateInstallRootDir(value: string) {
+    setInstallRootDir(value);
+    try {
+      window.localStorage.setItem('zy-crak-install-root', value);
+    } catch {
+      // The setting remains active for this application session.
+    }
+  }
+
   const [searchQuery, setSearchQuery] = useState('');
 
   const [games, setGames] = useState<GameRecord[]>([]);
@@ -202,8 +243,16 @@ export default function App() {
   }, [loadPublicData]);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    let serverOrigin: string;
+    try {
+      const parsed = new URL(lanServerUrl);
+      const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      serverOrigin = `${protocol}//${parsed.host}`;
+    } catch {
+      setBannerError('La dirección del servidor LAN no es válida para WebSocket.');
+      return;
+    }
+    const wsUrl = `${serverOrigin}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     const ws = new WebSocket(wsUrl);
 
     ws.onmessage = (event) => {
@@ -233,7 +282,7 @@ export default function App() {
     };
 
     return () => ws.close();
-  }, [token]);
+  }, [token, lanServerUrl]);
 
   async function executeNativeInstall(task: DownloadTask, game: GameRecord, authToken: string) {
     try {
@@ -464,6 +513,8 @@ export default function App() {
   if (stage === 'login') {
     return (
       <CrakLogin
+        lanServerUrl={lanServerUrl}
+        onServerUrlChange={updateLanServerUrl}
         adminClaimed={adminClaimed}
         envPasscodeConfigured={envPasscodeConfigured}
         onAuthenticated={async (nextToken, user) => {
@@ -775,8 +826,8 @@ export default function App() {
               telemetry={telemetry}
               packageModules={packageModules}
               onUpdateSettings={(nextUrl, nextRoot) => {
-                setLanServerUrl(nextUrl);
-                setInstallRootDir(nextRoot);
+                updateLanServerUrl(nextUrl);
+                updateInstallRootDir(nextRoot);
                 pushNotification('Ajustes LAN actualizados', `Endpoint: ${nextUrl}`, 'system');
               }}
               onOpenAdmin={() => setActiveScreen('admin')}
