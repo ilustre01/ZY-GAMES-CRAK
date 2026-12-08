@@ -14,7 +14,21 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(path, {
+  const configuredBase = (() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem('zy-crak-server-url')?.trim().replace(/\\/+$/, '') || '';
+    } catch {
+      return '';
+    }
+  })();
+  const requestUrl = /^https?:\\/\\//i.test(path)
+    ? path
+    : configuredBase
+      ? `${configuredBase}/${path.replace(/^\\/+/, '')}`
+      : path;
+
+  const response = await fetch(requestUrl, {
     method: options.method || 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
