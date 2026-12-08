@@ -41,8 +41,10 @@ export default function App() {
   const [activeScreen, setActiveScreen] = useState<CrakScreen>('home');
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [adminClaimed, setAdminClaimed] = useState(true);
+  const [adminClaimed, setAdminClaimed] = useState<boolean | null>(null);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapLoading, setBootstrapLoading] = useState(false);
 
   const [lanServerUrl, setLanServerUrl] = useState(getApiBaseUrl());
   const [installRootDir, setInstallRootDir] = useState('C:\\ZyCrakGames');
@@ -112,10 +114,30 @@ export default function App() {
     ]);
   }
 
+  // El estado del primer administrador se consulta de forma independiente.
+  // Un error en el catálogo, torneos o telemetría nunca debe ocultar "Reclamar Admin".
+  const loadAdminBootstrap = useCallback(async () => {
+    setBootstrapLoading(true);
+    setBootstrapError(null);
+    try {
+      const bootstrap = await apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>(
+        '/api/auth/bootstrap-status'
+      );
+      setAdminClaimed(bootstrap.adminClaimed);
+      setEnvPasscodeConfigured(bootstrap.envPasscodeConfigured);
+    } catch (err) {
+      setAdminClaimed(null);
+      setBootstrapError((err as Error).message || 'No se pudo comprobar el estado del administrador.');
+    } finally {
+      setBootstrapLoading(false);
+    }
+  }, []);
+
   const loadPublicData = useCallback(async () => {
+    await loadAdminBootstrap();
+
     try {
       const [
-        bootstrap,
         storeGames,
         mpRooms,
         srvList,
@@ -126,7 +148,6 @@ export default function App() {
         telData,
         pkgData,
       ] = await Promise.all([
-        apiRequest<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>('/api/auth/bootstrap-status'),
         apiRequest<GameRecord[]>('/api/store/games'),
         apiRequest<MultiplayerRoom[]>('/api/multiplayer/rooms'),
         apiRequest<GameServerRecord[]>('/api/servers'),
@@ -140,8 +161,6 @@ export default function App() {
         ),
       ]);
 
-      setAdminClaimed(bootstrap.adminClaimed);
-      setEnvPasscodeConfigured(bootstrap.envPasscodeConfigured);
       setGames(storeGames);
       setRooms(mpRooms);
       setServers(srvList);
@@ -154,7 +173,7 @@ export default function App() {
     } catch (err) {
       setBannerError((err as Error).message);
     }
-  }, []);
+  }, [loadAdminBootstrap]);
 
   const loadUserData = useCallback(async (authToken: string, role: string) => {
     try {
@@ -402,10 +421,13 @@ export default function App() {
       <CrakLogin
         adminClaimed={adminClaimed}
         envPasscodeConfigured={envPasscodeConfigured}
+        bootstrapError={bootstrapError}
+        bootstrapLoading={bootstrapLoading}
+        onRetryBootstrap={loadAdminBootstrap}
         onAuthenticated={async (nextToken, user) => {
           setToken(nextToken);
           setCurrentUser(user);
-          setAdminClaimed(true);
+          if (user.role === 'admin') setAdminClaimed(true);
           setStage('workspace');
           setActiveScreen('home');
           pushNotification('Sesión iniciada', `Bienvenido a la red LAN, ${user.displayName}.`, 'system');

@@ -4,8 +4,11 @@ import type { UserProfile } from '../core/types';
 import { apiRequest } from '../utils/api';
 
 interface CrakLoginProps {
-  adminClaimed: boolean;
+  adminClaimed: boolean | null;
   envPasscodeConfigured: boolean;
+  bootstrapError: string | null;
+  bootstrapLoading: boolean;
+  onRetryBootstrap: () => void;
   onAuthenticated: (token: string, user: UserProfile) => void;
   onSkipGuest: () => void;
   onBackIntro: () => void;
@@ -14,6 +17,9 @@ interface CrakLoginProps {
 export function CrakLogin({
   adminClaimed,
   envPasscodeConfigured,
+  bootstrapError,
+  bootstrapLoading,
+  onRetryBootstrap,
   onAuthenticated,
   onSkipGuest,
   onBackIntro,
@@ -28,6 +34,8 @@ export function CrakLogin({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // null means the server has not confirmed setup yet; don't assume an admin exists.
+    if (adminClaimed === null) return;
     setMode(adminClaimed ? 'login' : 'claim-admin');
   }, [adminClaimed]);
 
@@ -106,6 +114,29 @@ export function CrakLogin({
         </div>
 
         <div className="p-8 lg:col-span-7">
+          {adminClaimed === null ? (
+            <div className="mt-8 rounded-xl border border-white/10 bg-[#07090B] p-6 text-center" role="status">
+              <ShieldCheck className="mx-auto h-8 w-8 text-[#39FF14]" />
+              <h2 className="mt-3 text-lg font-bold text-white">Comprobando Administrador Maestro</h2>
+              <p className="mt-2 text-sm text-[#94A3B8]">
+                {bootstrapError
+                  ? 'No se pudo verificar si este servidor ya tiene un administrador. Comprueba que ZY CRAK SERVER esté activo y vuelve a intentarlo.'
+                  : 'Consultando el estado del primer inicio en la base de datos local...'}
+              </p>
+              {bootstrapError && (
+                <p className="mt-2 break-words text-xs text-red-300" role="alert">{bootstrapError}</p>
+              )}
+              <button
+                type="button"
+                onClick={onRetryBootstrap}
+                disabled={bootstrapLoading}
+                className="mt-5 rounded-lg bg-[#39FF14] px-5 py-2.5 text-sm font-extrabold text-[#07090B] disabled:opacity-60"
+              >
+                {bootstrapLoading ? 'Comprobando...' : 'Reintentar comprobación'}
+              </button>
+            </div>
+          ) : (
+            <>
           <div className="flex gap-1 rounded-lg bg-[#07090B] p-1">
             {!adminClaimed && (
               <button
@@ -264,6 +295,8 @@ export function CrakLogin({
               </span>
             </button>
           </form>
+            </>
+          )}
         </div>
       </div>
     </div>

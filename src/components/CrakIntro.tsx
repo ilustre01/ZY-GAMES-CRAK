@@ -1,7 +1,7 @@
 import { ChevronRight, Settings, ShieldCheck } from 'lucide-react';
 
 interface CrakIntroProps {
-  adminClaimed: boolean;
+  adminClaimed: boolean | null;
   onStart: () => void;
   onConfigure: () => void;
   onEnterGuest: () => void;
@@ -23,7 +23,7 @@ export function CrakIntro({ adminClaimed, onStart, onConfigure, onEnterGuest }: 
             <span className="font-display text-lg font-extrabold tracking-wide text-white">ZY GAMES CRAK</span>
           </div>
           <span className="font-mono-tabular text-xs text-[#94A3B8]">
-            {adminClaimed ? 'Nodo LAN Inicializado' : 'Primer Arranque · Listo para Configurar'}
+            {adminClaimed === null ? 'Comprobando configuración...' : adminClaimed ? 'Nodo LAN Inicializado' : 'Primer Arranque · Listo para Configurar'}
           </span>
         </div>
 
