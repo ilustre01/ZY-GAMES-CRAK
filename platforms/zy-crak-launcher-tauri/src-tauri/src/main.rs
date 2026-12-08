@@ -15,6 +15,21 @@ use tauri::Manager;
 const SERVER_PORT: u16 = 3000;
 const SERVER_HEALTH_PATH: &str = "/api/health";
 
+fn path_for_node(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let value = path.as_os_str().to_string_lossy();
+        if let Some(unc_path) = value.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc_path}"));
+        }
+        if let Some(drive_path) = value.strip_prefix(r"\\?\") {
+            return PathBuf::from(drive_path);
+        }
+    }
+
+    path.to_path_buf()
+}
+
 #[derive(Clone, Serialize)]
 struct ServerStartupStatus {
     running: bool,
@@ -95,6 +110,12 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
     };
 
     let server_data = app_data.join("server-data");
+    // Rust may return Windows verbatim paths (\\?\C:\...). Node 22 cannot resolve
+    // those prefixes reliably during main-module resolution, so normalize every path
+    // passed to the child process, especially its working directory.
+    let node_exe_for_node = path_for_node(&node_exe);
+    let resource_root_for_node = path_for_node(&resource_root);
+    let server_data_for_node = path_for_node(&server_data);
     let logs_dir = app_data.join("logs");
     let log_path = logs_dir.join("server.log");
 
@@ -149,8 +170,9 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
         }
     };
     // Log the exact launch context to make Windows path issues diagnosable.
-    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Node: {}", node_exe.display());
-    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Working directory: {}", resource_root.display());
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Node: {}", node_exe_for_node.display());
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Working directory: {}", resource_root_for_node.display());
+    let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Data directory: {}", server_data_for_node.display());
     let _ = writeln!(stdout, "[ZY CRAK LAUNCHER] Entry point: {}", server_script_name);
     let _ = stdout.flush();
 
@@ -164,14 +186,14 @@ fn start_embedded_server(app: &tauri::AppHandle) -> (ServerStartupStatus, Option
         }
     };
 
-    let mut command = Command::new(&node_exe);
+    let mut command = Command::new(&node_exe_for_node);
     command
         // Resolve the entry point from current_dir rather than passing an absolute C:\\ path.
         .arg(server_script_name)
-        .current_dir(&resource_root)
+        .current_dir(&resource_root_for_node)
         .env("NODE_ENV", "production")
         .env("PORT", SERVER_PORT.to_string())
-        .env("ZY_CRAK_DATA_DIR", &server_data)
+        .env("ZY_CRAK_DATA_DIR", &server_data_for_node)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
@@ -335,4 +357,23 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("Error al iniciar ZY CRAK LAUNCHER");
+}
+
+#[cfg(test)]
+mod windows_node_path_tests {
+    use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_drive_prefix_for_node() {
+        let input = Path::new(r"\\?\C:\Program Files\ZY CRAK");
+        let expected = PathBuf::from(r"C:\Program Files\ZY CRAK");
+        assert_eq!(path_for_node(input), expected);
+    }
+
+    #[test]
+    fn converts_windows_verbatim_unc_prefix_for_node() {
+        let input = Path::new(r"\\?\UNC\server\share\ZY CRAK");
+        let expected = PathBuf::from(r"\\server\share\ZY CRAK");
+        assert_eq!(path_for_node(input), expected);
+    }
 }
