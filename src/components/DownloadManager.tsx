@@ -1,6 +1,6 @@
 import { Info, Pause, RotateCcw, ShieldCheck } from 'lucide-react';
 import type { DownloadTask } from '../core/types';
-import { formatBytes } from '../core/platformLogic';
+import { formatBytes } from '../core/frontendHelpers';
 
 interface DownloadManagerProps {
   downloads: DownloadTask[];
@@ -25,7 +25,7 @@ export function DownloadManager({
         <div>
           <h1 className="font-display text-3xl font-extrabold text-white">CRAK DOWNLOADS</h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Gestor de descargas locales HTTP Range con verificación SHA-256 contra ZY CRAK SERVER.
+            Gestor de transferencias locales HTTP Range con comprobación de integridad informada por el cliente.
           </p>
         </div>
         <button
@@ -44,7 +44,7 @@ export function DownloadManager({
           <p className="font-semibold text-white">Estado del canal de descarga e instalación</p>
           <p className="mt-1 text-[#94A3B8]">
             {isAuthenticated
-              ? 'Transferencia real por bloques activa contra ZY CRAK SERVER (verificación SHA-256 en memoria). La escritura directa en disco Windows y ejecución de .exe nativo opera al empaquetar con ZY CRAK LAUNCHER (Tauri 2).'
+              ? 'Transferencia por bloques activa contra ZY CRAK SERVER. El cliente calcula el SHA-256 en memoria, pero el servidor todavía no valida los bytes escritos en disco. La instalación real requiere completar el instalador nativo ZY CRAK LAUNCHER.'
               : 'Estás en modo vista previa sin sesión iniciada. Inicia sesión en CRAK LOGIN para ejecutar descargas reales por bloques desde el servidor local.'}
           </p>
         </div>
@@ -54,7 +54,7 @@ export function DownloadManager({
         <div className="rounded-xl border border-white/10 bg-[#101419] p-10 text-center">
           <p className="font-display text-2xl font-bold text-white">Inicia sesión para gestionar descargas</p>
           <p className="mt-2 text-sm text-[#94A3B8]">
-            Cada transferencia se autentica con JWT y registra su hash SHA-256 en la base local.
+            Cada transferencia se autentica con JWT. El hash calculado por el navegador aún no constituye verificación de instalación en disco.
           </p>
           <button
             type="button"
