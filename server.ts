@@ -996,6 +996,49 @@ app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest
   recordAuditLog(req.user!.username, 'GAME_INSTALLED', 'Game', gameId, `Instalación local confirmada en ${sanitizedPath}`);
   res.status(201).json({ installed: true, installPath: sanitizedPath, version, integrityStatus: 'verified' });
 });
+
+app.post('/api/library/launch-confirm', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { gameId, processId } = req.body as { gameId?: string; processId?: number };
+  if (!gameId || !Number.isSafeInteger(processId) || Number(processId) <= 0) {
+    res.status(400).json({ error: 'Juego o identificador de proceso inválido.' });
+    return;
+  }
+
+  const entry = db.prepare(
+    'SELECT installed FROM library_entries WHERE user_id = ? AND game_id = ?'
+  ).get(req.user!.sub, gameId) as { installed: number } | undefined;
+  if (!entry || Number(entry.installed) !== 1) {
+    res.status(409).json({ error: 'El videojuego no está instalado en la biblioteca.' });
+    return;
+  }
+
+  const game = db.prepare('SELECT manifest_json FROM games WHERE id = ?').get(gameId) as
+    | { manifest_json: string }
+    | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Videojuego no encontrado.' });
+    return;
+  }
+  const manifest = JSON.parse(game.manifest_json) as { packageKind?: string };
+  if (manifest.packageKind === 'demo-fixture') {
+    res.status(409).json({ error: 'Los paquetes de demostración no contienen un ejecutable.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    'UPDATE library_entries SET last_played_at = ? WHERE user_id = ? AND game_id = ?'
+  ).run(now, req.user!.sub, gameId);
+  db.prepare("UPDATE users SET status = 'in-game' WHERE id = ?").run(req.user!.sub);
+  recordAuditLog(
+    req.user!.username,
+    'GAME_LAUNCH_CONFIRMED',
+    'Game',
+    gameId,
+    `El launcher local informó el inicio del proceso ${processId}.`
+  );
+  res.json({ launched: true, processId: Number(processId), startedAt: now });
+});
 app.patch('/api/library/config', requireAuth, (req: AuthenticatedRequest, res) => {
   const { gameId, installPath, customArgs } = req.body as {
     gameId?: string;
