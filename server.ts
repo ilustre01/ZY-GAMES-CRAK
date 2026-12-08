@@ -644,7 +644,7 @@ app.post(
       failureStatus = 500;
       db.exec('BEGIN IMMEDIATE');
       transactionStarted = true;
-      db.prepare(\`
+      db.prepare(`
         INSERT INTO games (
           id, slug, title, category, category_label, description, cover_url, accent_color,
           platforms_json, version, size_bytes, size_label, adapter_type, executable_name,
@@ -652,7 +652,7 @@ app.post(
           license_notice, is_featured, is_multiplayer_lan, supports_streaming, total_downloads,
           manifest_json, package_filename
         ) VALUES (?, ?, ?, ?, ?, ?, '', '#39FF14', '["windows"]', ?, ?, ?, 'generic-exe', ?, '', 'Windows 10/11', 'Windows 10/11', 'Windows 10/11 · pendiente de validar', ?, 0, 0, 0, 0, ?, ?)
-      \`).run(
+      `).run(
         gameId,
         slug,
         title,

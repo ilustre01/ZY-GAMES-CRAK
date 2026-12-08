@@ -341,7 +341,7 @@ export function AdminView({
           >
             {isImporting ? 'Validando y publicando ZIP…' : 'Validar ZIP, generar SHA-256 y publicar'}
           </button>
-        </form> </form>
+        </form>
 
         <div className="space-y-4 rounded-xl border border-white/10 bg-[#101419] p-6 lg:col-span-7">
           <h2 className="font-display text-2xl font-bold text-white">ZY CRAK GAME SERVERS & Respaldo</h2>
