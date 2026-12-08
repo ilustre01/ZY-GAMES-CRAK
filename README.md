@@ -66,6 +66,38 @@ npm run test:load # 200-client read-only API smoke test (server must be running)
 
 The load test performs concurrent unauthenticated GET requests to a small set of public endpoints. It is **not** a test of 200 authenticated users, WebSocket clients, downloads, game sessions, or streaming sessions, and it does not certify a 200-user capacity.
 
+## Native Windows launcher and installer
+
+The native Tauri launcher now contains a ZIP installer pipeline. In Windows it:
+
+1. Connects to the configured private LAN server with the signed-in user's JWT.
+2. Streams the ZIP package to a temporary file on disk (not to a browser-memory buffer).
+3. Verifies the package SHA-256 against the server manifest.
+4. Extracts into a staging folder, rejecting traversal paths, duplicate entries, symlinks, unsafe Windows file names, unexpected files, size mismatches, and per-file SHA-256 mismatches.
+5. Writes a local installation receipt and atomically renames the verified staging directory into the configured game folder.
+6. Synchronizes the completed installation and its path with the local server library.
+7. Invokes a Windows `.exe` from the canonical installed folder without invoking a shell.
+
+Build/run from the repository root on Windows after installing the Rust toolchain and the Microsoft C++ build tools:
+
+```powershell
+npm install
+npm run launcher:install
+npm run launcher:dev
+```
+
+Create the Windows desktop packages:
+
+```powershell
+npm run launcher:build
+```
+
+The output should be produced under `platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/`. This output path is the expected Tauri bundle location; this repository branch has not yet been run on a Windows desktop or packaged locally. The Windows CI job compiles the Rust launcher and runs its safety tests.
+
+**Important:** the catalog's generated ZIP packages are labelled demo fixtures. They contain a README and synthetic test data, not games or executables; the installer can verify and extract them, but they cannot be played. Publishing real games still requires a separate authorized package-import workflow and files you own or are licensed to distribute.
+
+When the desktop app opens, set the LAN server URL on the login screen. On the server PC use `http://127.0.0.1:3000`; on a different PC use the server's private LAN address, such as `http://192.168.1.10:3000`. The installation folder defaults to `C:\\ZyCrakGames` and can be changed in settings.
+
 ## Docker Compose
 
 1. Copy `.env.example` to `.env`.
