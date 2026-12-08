@@ -240,7 +240,7 @@ export default function App() {
 
   useEffect(() => {
     loadPublicData();
-  }, [loadPublicData]);
+  }, [loadPublicData, lanServerUrl]);
 
   useEffect(() => {
     let serverOrigin: string;
