@@ -86,7 +86,7 @@ The supplied Nginx configuration currently serves HTTP on port 80. It does not c
 
 - **Demo packages are placeholders.** `server/db.ts` generates small `.zycrak.bin` fixture files with synthetic content. Their displayed multi-gigabyte sizes are catalog metadata, not real game payloads. They are not playable games or installers.
 - **Downloads are not complete installations yet.** The browser flow assembles received data in memory; it does not persist the package into the configured Windows game directory.
-- **Native launch is not wired end-to-end.** A Rust Tauri command exists, but the React frontend currently calls the API preview endpoint and does not invoke that native command.
+- **Native launch is not wired end-to-end.** A Rust Tauri command exists, but React currently receives a command preview only. The UI labels it as preparation and does not claim that a game process started.
 - **The Android directory is an early Flutter client**, not yet a complete, verified APK build.
 - **Game-server controls currently change database status fields.** They do not yet start/stop actual Minecraft, GTA, or other game-server processes.
 - **Streaming pairing currently creates a local session record.** It does not itself perform Sunshine/Moonlight pairing.
