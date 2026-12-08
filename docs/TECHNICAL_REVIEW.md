@@ -18,13 +18,13 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
    `server/db.ts` creates `.zycrak.bin` files from a JSON header and repeated SHA-256 bytes in `createLocalPackageArtifact()`. The seed metadata can show sizes such as multiple GB, while the generated file is only a small fixture. These packages must be clearly labeled as test fixtures and must never be presented as playable game installers.
 
 2. **The browser download flow does not write to disk.**  
-   `src/App.tsx` collects chunks into a `Uint8Array`, computes a hash, and reports completion. It does not persist those bytes to the configured game directory. The original `main` implementation also created an installed library entry based on a client-supplied hash. This review branch removes that false installed state. A native installer must still persist the package and verify the files on the client before the library can mark it installed.
+   `src/App.tsx` collects chunks into a `Uint8Array`, computes a hash, and reports completion. It does not persist those bytes to the configured game directory. The original `main` implementation also created an installed library entry based on a client-supplied hash. This review branch removes that false installed state. The review branch now includes a Tauri Windows installer that persists to disk, verifies the package and extracted files, writes an install receipt, and syncs the installation through an authenticated endpoint. A browser session alone still cannot write into the Windows install directory.
 
 3. **A client-reported SHA-256 is not server verification.**  
-   A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256` or mark a game installed. A future native installer needs to verify the actual files written to disk and report installation state through an authenticated, constrained API.
+   A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256`. The native installer verifies the downloaded archive and extracted files against the server manifest before it submits an authenticated install confirmation. This is still a client-side verification report, not independent remote attestation; a hostile client could lie about its local disk state.
 
 4. **The native launcher is not connected to the React UI.**  
-   `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but the current React UI does not invoke that Tauri command. The review branch corrects the misleading behavior: the API now returns `launched: false` with a command preview, and neither the API nor UI records time played until a native process is confirmed. Add the runtime-aware Tauri bridge and process lifecycle reporting as a later phase.
+   `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes the native installer and launch commands, and the review branch connects them to React through a runtime-aware Tauri bridge. The backend confirms a launch only after the native command returns a process ID. The remaining gap is physical Windows end-to-end validation, including process exit/lifecycle reporting.
 
 5. **Private chat channel access was not isolated in the reviewed main commit.**  
    The original `GET /api/chat/messages` accepted a caller-selected `channelId`, and POST accepted any caller-selected `channelType/channelId`. This review branch now restricts both endpoints to the public `global / lan-general` channel. Add authenticated membership checks before enabling direct, clan, or room channels.
@@ -53,7 +53,7 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
     Some GPU and storage measurements are constants, and the reported `maxUsersCapacity: 200` is a configured target rather than a measured capacity. Clearly label estimates/unsupported fields and replace them with actual host metrics before publishing capacity claims.
 
 13. **Tauri and Flutter are scaffolds, not verified distributables.**  
-    Tauri Rust commands exist, but the frontend bridge and app packaging flow need completion and build verification. The Flutter directory contains initial Dart source but does not yet contain a complete generated Android platform project. Do not claim an APK or Windows installer is ready until the platform builds are run successfully.
+    The Tauri Rust commands and React bridge are implemented in this review branch, but a distributable MSI/NSIS package and physical Windows end-to-end validation are still pending. The Flutter directory contains initial Dart source but does not yet contain a complete generated Android platform project. Do not claim an APK or Windows installer release is ready until the platform builds are run successfully.
 
 14. **The password hashing implementation is scrypt, not Argon2id.**  
     `server/auth.ts` uses Node's `crypto.scrypt`. Documentation and security claims must reflect the current algorithm until a reviewed migration to Argon2id is implemented.
@@ -96,8 +96,9 @@ The native installer pipeline is implemented for ZIP packages with a server-supp
 ## Verification status
 
 - Source inspection: completed.
-- Build/test execution: not run in this environment.
+- GitHub Actions on commit `a27cac27752244f6cf50c78f9cfb19ab53a36fc1`: TypeScript check, unit tests (including ZIP importer tests), and frontend production build completed successfully.
+- GitHub Actions Windows Rust launcher test: still in progress at the last status check.
 - Docker image build: not run.
-- Tauri Windows build: not run.
+- Tauri MSI/NSIS bundle build and physical Windows end-to-end test: not run.
 - Flutter APK build: not run.
 - 200-user capacity: not verified.
