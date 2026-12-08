@@ -486,17 +486,58 @@ fn detect_installed_games(base_dir: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 fn launch_game_with_adapter(
+    install_root: String,
     install_dir: String,
+    expected_version: String,
+    expected_package_sha256: String,
     executable_name: String,
     adapter_type: String,
     args: Vec<String>,
 ) -> Result<u32, String> {
-    let base = Path::new(&install_dir).canonicalize()
+    let root = Path::new(&install_root)
+        .canonicalize()
+        .map_err(|_| "La carpeta raíz de juegos no existe.".to_string())?;
+    let base = Path::new(&install_dir)
+        .canonicalize()
         .map_err(|_| "Directorio de instalación inválido.".to_string())?;
+
+    if base.parent() != Some(root.as_path()) {
+        return Err("El juego debe estar instalado directamente dentro de la carpeta raíz configurada.".into());
+    }
+
+    let game_slug = base
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "No se pudo validar el identificador de la instalación.".to_string())?;
+    if !is_safe_slug(game_slug) {
+        return Err("La carpeta de instalación no tiene un identificador válido.".into());
+    }
+
+    let receipt_path = base.join(".zy-crak-install.json");
+    let receipt_bytes = fs::read(&receipt_path)
+        .map_err(|_| "No se encontró el recibo de instalación ZY CRAK.".to_string())?;
+    let receipt: serde_json::Value = serde_json::from_slice(&receipt_bytes)
+        .map_err(|_| "El recibo de instalación está dañado.".to_string())?;
+
+    let receipt_slug = receipt.get("gameSlug").and_then(|v| v.as_str()).unwrap_or("");
+    let receipt_version = receipt.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let receipt_hash = receipt.get("packageSha256").and_then(|v| v.as_str()).unwrap_or("");
+    let receipt_platform = receipt.get("platform").and_then(|v| v.as_str()).unwrap_or("");
+
+    if receipt_platform != "ZY GAMES CRAK"
+        || receipt_slug != game_slug
+        || receipt_version != expected_version
+        || !receipt_hash.eq_ignore_ascii_case(expected_package_sha256.trim())
+        || expected_package_sha256.len() != 64
+    {
+        return Err("El recibo local no coincide con la versión y SHA-256 publicados por el servidor.".into());
+    }
+
     let executable_component = Path::new(&executable_name);
     if executable_name.is_empty()
         || executable_component.components().count() != 1
-        || !matches!(executable_component.components().next(), Some(Component::Normal(_))) {
+        || !matches!(executable_component.components().next(), Some(Component::Normal(_)))
+    {
         return Err("Nombre de ejecutable no permitido.".into());
     }
 
