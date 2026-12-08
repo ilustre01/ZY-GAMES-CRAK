@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
   Play,
-  Pause,
-  RotateCcw,
   Wrench,
   Trash2,
   Heart,
@@ -129,7 +127,7 @@ export function LibraryView({
           <div>
             <h2 className="font-display text-2xl font-bold text-white">ZY CRAK DOWNLOAD MANAGER</h2>
             <p className="text-xs text-[#94A3B8]">
-              Descargas paralelas HTTP Range desde servidor local · Control de velocidad · Verificación SHA-256.
+              Instalador nativo Windows · Verificación SHA-256 de paquete y archivos extraídos.
             </p>
           </div>
           <span className="font-mono-tabular text-xs text-[#39FF14]">{downloads.length} tareas registradas</span>
@@ -158,56 +156,24 @@ export function LibraryView({
                       </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        aria-label={`Límite de velocidad para ${task.gameTitle}`}
-                        value={task.speedLimitKbps}
-                        onChange={(e) => onUpdateSpeedLimit(task.id, Number(e.target.value))}
-                        className="rounded-lg border border-white/15 bg-[#07090B] px-2.5 py-1.5 font-mono-tabular text-xs text-white"
-                      >
-                        <option value={0}>Velocidad Máxima LAN</option>
-                        <option value={2048}>2 MB/s (2048 KB/s)</option>
-                        <option value={512}>512 KB/s</option>
-                        <option value={128}>128 KB/s</option>
-                      </select>
-
-                      {task.status !== 'completed' && (
-                        <button
-                          type="button"
-                          onClick={() => onPauseResumeDownload(task)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#161C24] px-3 py-1.5 text-xs font-semibold text-white hover:border-[#39FF14]"
-                        >
-                          {task.status === 'paused' ? (
-                            <>
-                              <RotateCcw className="h-3.5 w-3.5 text-[#39FF14]" />
-                              <span>Reanudar</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pause className="h-3.5 w-3.5 text-amber-400" />
-                              <span>Pausar</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-
-                      <span
-                        className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-semibold ${
-                          task.verifiedSha256 ? 'text-[#39FF14]' : 'text-[#CBD5E1]'
-                        }`}
-                      >
-                        <ShieldCheck className="h-3.5 w-3.5" />
-                        <span>
-                          {task.status === 'completed'
-                            ? task.verifiedSha256
-                              ? 'SHA-256 Verificado'
-                              : 'Completado'
-                            : task.status === 'paused'
-                            ? 'Pausado'
-                            : 'Descargando'}
-                        </span>
+                    <span
+                      className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-semibold ${
+                        task.status === 'completed' ? 'text-[#39FF14]' : task.status === 'failed' ? 'text-red-300' : 'text-[#CBD5E1]'
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>
+                        {task.status === 'completed'
+                          ? 'Instalación finalizada'
+                          : task.status === 'installing'
+                            ? 'Extrayendo archivos'
+                            : task.status === 'verifying'
+                              ? 'Verificando SHA-256'
+                              : task.status === 'failed'
+                                ? 'Instalación fallida'
+                                : 'Descargando'}
                       </span>
-                    </div>
+                    </span>
                   </div>
 
                   <div className="h-2 w-full overflow-hidden rounded-full bg-[#07090B]">
