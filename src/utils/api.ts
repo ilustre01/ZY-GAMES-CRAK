@@ -14,18 +14,24 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${options.token}`;
   }
 
-  const configuredBase = (() => {
-    if (typeof window === 'undefined') return '';
+  let configuredBase = '';
+  if (typeof window !== 'undefined') {
     try {
-      return window.localStorage.getItem('zy-crak-server-url')?.trim().replace(/\\/+$/, '') || '';
+      configuredBase = window.localStorage.getItem('zy-crak-server-url')?.trim() || '';
     } catch {
-      return '';
+      configuredBase = '';
     }
-  })();
-  const requestUrl = /^https?:\\/\\//i.test(path)
+  }
+  while (configuredBase.endsWith('/')) {
+    configuredBase = configuredBase.slice(0, -1);
+  }
+
+  const isAbsoluteUrl = path.startsWith('http://') || path.startsWith('https://');
+  const relativePath = path.startsWith('/') ? path.slice(1) : path;
+  const requestUrl = isAbsoluteUrl
     ? path
     : configuredBase
-      ? `${configuredBase}/${path.replace(/^\\/+/, '')}`
+      ? `${configuredBase}/${relativePath}`
       : path;
 
   const response = await fetch(requestUrl, {
