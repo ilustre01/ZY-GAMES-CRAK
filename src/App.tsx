@@ -363,16 +363,23 @@ export default function App() {
       setStage('login');
       return;
     }
-    const res = await apiRequest<{ commandPreview: string; adapterType: string }>('/api/library/launch', {
+    const res = await apiRequest<{
+      commandPreview: string;
+      adapterType: string;
+      launched: boolean;
+      prepared?: boolean;
+      message?: string;
+    }>('/api/library/launch', {
       method: 'POST',
       token,
       body: { gameId },
     });
     setLaunchFeedback(
-      `[Adaptador ${res.adapterType}] ${res.commandPreview} (Ejecución nativa de .exe activa dentro de Tauri 2 Desktop)`
+      res.launched
+        ? `[Adaptador ${res.adapterType}] ${res.commandPreview}`
+        : `[Preparación · ${res.adapterType}] ${res.commandPreview} — ${res.message || 'La ejecución nativa aún no está conectada.'}`
     );
     setActiveScreen('library');
-    if (currentUser) await loadUserData(token, currentUser.role);
   }
 
   async function handleToggleFavorite(gameId: string) {
