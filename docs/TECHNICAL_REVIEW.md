@@ -63,6 +63,8 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Added a repository README that explains the actual runtime, setup, and limitations.
 - Added this technical audit and prioritized remediation list.
 - Added a Dockerfile and changed Compose to build/run the active Express + SQLite application, rather than starting unused PostgreSQL/Redis containers.
+- Added a native Tauri ZIP installer with bounded disk streaming, package SHA-256, per-file manifest verification, path traversal/symlink checks, staging extraction, installation receipt, atomic folder publication, and Windows process launch.
+- Added the desktop LAN endpoint setting, a restricted Tauri Windows CORS origin, and atomic download/library installation confirmation.
 - Corrected the root npm package name and test scripts.
 - Included Node.js ambient types in the TypeScript configuration.
 - Replaced full-file buffering in the download endpoint with range-based streaming and response validation.
@@ -75,6 +77,10 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Moved the six launcher artwork files into Vite's `public/assets/images` path and updated catalog/login/intro URLs for production builds.
 - Clarified that the 200-client test is a read-only API smoke test.
 - Aligned esbuild with the peer range required by Vite 8 after the first CI run exposed a dependency conflict.
+
+## Installer-specific limitation
+
+The native installer pipeline is implemented for ZIP packages with a server-supplied manifest. Seed catalog entries are generated demo fixtures and contain no game executable. A separate administrator workflow to import an authorized game folder/ZIP, generate its per-file manifest and publish it into the catalog is still required before actual playable titles can be distributed through this store.
 
 ## Recommended next implementation phases
 
