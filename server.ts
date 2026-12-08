@@ -895,17 +895,16 @@ app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) =>
 
   const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown>;
   const sanitized = sanitizeLaunchConfiguration(String(entry.install_path), String(entry.custom_args));
-  const now = new Date().toISOString();
 
-  db.prepare(
-    'UPDATE library_entries SET play_time_minutes = play_time_minutes + 15, last_played_at = ? WHERE user_id = ? AND game_id = ?'
-  ).run(now, req.user!.sub, gameId);
-
-  db.prepare("UPDATE users SET status = 'in-game' WHERE id = ?").run(req.user!.sub);
-  recordAuditLog(req.user!.username, 'GAME_LAUNCHED', 'Game', gameId, `Ejecutado con adaptador ${game.adapter_type}`);
+  // This API currently prepares a command preview only. The native Tauri
+  // bridge is not connected to React yet, so do not claim the game started
+  // or increase play time until the native launcher confirms the process.
+  recordAuditLog(req.user!.username, 'GAME_LAUNCH_PREPARED', 'Game', gameId, `Preparado con adaptador ${game.adapter_type}`);
 
   res.json({
-    launched: true,
+    launched: false,
+    prepared: true,
+    message: 'Comando preparado. La ejecución real requiere conectar el cliente nativo Tauri.',
     adapterType: String(game.adapter_type),
     executable: String(game.executable_name),
     installPath: sanitized.safeInstallPath,
