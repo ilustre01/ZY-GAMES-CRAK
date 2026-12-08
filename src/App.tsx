@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { markAllNotificationsRead, type NotificationItem } from './core/frontendHelpers';
 import type {
   AchievementRecord,
+  GameImportMetadata,
+  GameImportResult,
   AuditLogEntry,
   ChatMessage,
   ClanRecord,
@@ -15,7 +17,7 @@ import type {
   TournamentRecord,
   UserProfile,
 } from './core/types';
-import { apiRequest } from './utils/api';
+import { apiRequest, apiUploadFile } from './utils/api';
 import { installGameWithTauri, isNativeLauncher, launchGameWithTauri } from './utils/tauriInstaller';
 import { AdminView } from './components/AdminView';
 import { ArenaView } from './components/ArenaView';
@@ -840,11 +842,12 @@ export default function App() {
                 setTelemetry(nextTel);
                 if (currentUser) await loadUserData(token, currentUser.role);
               }}
-              onAddGame={async (payload) => {
-                if (!token) return;
-                await apiRequest('/api/admin/games', { method: 'POST', token, body: payload });
+              onImportGame={async (file: File, metadata: GameImportMetadata): Promise<GameImportResult> => {
+                if (!token) throw new Error('Inicia sesión como administrador.');
+                const result = await apiUploadFile<GameImportResult>('/api/admin/games/import', file, metadata, token);
                 await loadPublicData();
                 if (currentUser) await loadUserData(token, currentUser.role);
+                return result;
               }}
               onToggleServer={async (serverId) => {
                 if (!token) return;

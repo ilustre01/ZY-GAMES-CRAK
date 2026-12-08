@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -16,6 +17,11 @@ import {
   initializeDatabase,
   recordAuditLog,
 } from './server/db';
+import {
+  inspectZipPackage,
+  isSafePackageRelativePath,
+  MAX_PACKAGE_UPLOAD_BYTES,
+} from './server/gamePackageImport';
 import {
   AuthenticatedRequest,
   hashPassword,
@@ -54,7 +60,7 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', TAURI_WINDOWS_ORIGIN);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range,X-ZY-CRAK-Metadata');
     res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges,Content-Range,Content-Length,X-ZY-CRAK-SHA256');
   }
   if (req.method === 'OPTIONS') {
@@ -505,7 +511,205 @@ app.get('/api/store/games', (req, res) => {
   res.json(games);
 });
 
-app.post('/api/admin/games', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+app.post(
+  '/api/admin/games/import',
+  requireAuth,
+  requireAdmin,
+  rateLimit(3, 60 * 60_000),
+  async (req: AuthenticatedRequest, res) => {
+    const uploadPath = path.join(getPackagesDir(), '.upload-' + crypto.randomUUID() + '.tmp');
+    let publishedPath: string | null = null;
+    let transactionStarted = false;
+    let failureStatus = 400;
+    let receivedBytes = 0;
+
+    try {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/zip') {
+        res.status(415).json({ error: 'Envía un archivo ZIP con Content-Type application/zip.' });
+        return;
+      }
+      if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') {
+        res.status(415).json({ error: 'No se admiten codificaciones HTTP adicionales en la subida.' });
+        return;
+      }
+
+      const metadataHeader = req.headers['x-zy-crak-metadata'];
+      if (typeof metadataHeader !== 'string' || metadataHeader.length > 8192) {
+        res.status(400).json({ error: 'Faltan los metadatos del paquete o son demasiado largos.' });
+        return;
+      }
+
+      let metadata: Record<string, unknown>;
+      try {
+        metadata = JSON.parse(decodeURIComponent(metadataHeader)) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'Los metadatos de publicación no son JSON válido.' });
+        return;
+      }
+
+      const title = typeof metadata.title === 'string' ? metadata.title.trim() : '';
+      const category = typeof metadata.category === 'string' ? metadata.category.trim() : '';
+      const version = typeof metadata.version === 'string' ? metadata.version.trim() : '';
+      const requestedExecutable = typeof metadata.executableName === 'string' ? metadata.executableName.trim() : '';
+      const description = typeof metadata.description === 'string' ? metadata.description.trim() : '';
+      const licenseNotice = typeof metadata.licenseNotice === 'string' ? metadata.licenseNotice.trim() : '';
+      const licenseConfirmed = metadata.licenseConfirmed === true;
+      const allowedCategories = new Set([
+        'minecraft', 'gta', 'carreras', 'shooters', 'accion', 'aventura',
+        'estrategia', 'emuladores', 'retro', 'android', 'otros',
+      ]);
+
+      if (
+        !title ||
+        title.length > 120 ||
+        /[\u0000-\u001f\u007f]/.test(title) ||
+        !allowedCategories.has(category) ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(version) ||
+        !isSafePackageRelativePath(requestedExecutable) ||
+        !/\.exe$/i.test(requestedExecutable) ||
+        description.length > 800 ||
+        licenseNotice.length < 8 ||
+        licenseNotice.length > 500 ||
+        !licenseConfirmed
+      ) {
+        res.status(400).json({
+          error: 'Revisa título, categoría, versión, ruta del EXE y declaración. Debes confirmar que tienes derechos para distribuir el paquete.',
+        });
+        return;
+      }
+
+      const declaredLength = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_PACKAGE_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'El ZIP supera el límite actual de 4 GiB.' });
+        return;
+      }
+
+      const archiveHash = crypto.createHash('sha256');
+      const byteLimiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          receivedBytes += chunk.length;
+          if (receivedBytes > MAX_PACKAGE_UPLOAD_BYTES) {
+            failureStatus = 413;
+            callback(new Error('El ZIP supera el límite actual de 4 GiB.'));
+            return;
+          }
+          archiveHash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+
+      try {
+        await pipeline(req, byteLimiter, fs.createWriteStream(uploadPath, { flags: 'wx' }));
+      } catch (error) {
+        if (failureStatus === 413) throw error;
+        throw new Error('La subida se interrumpió antes de terminar: ' + (error as Error).message);
+      }
+
+      if (!req.complete || receivedBytes === 0) {
+        throw new Error('La subida del ZIP está vacía o incompleta.');
+      }
+      if (declaredLength > 0 && receivedBytes !== declaredLength) {
+        throw new Error('El tamaño recibido no coincide con Content-Length.');
+      }
+
+      const packageSha256 = archiveHash.digest('hex');
+      const inspected = await inspectZipPackage(uploadPath);
+      const executable = inspected.files.find(
+        (file) => file.relativePath.toLowerCase() === requestedExecutable.toLowerCase()
+      );
+      if (!executable) {
+        throw new Error('El EXE indicado no existe dentro del ZIP. Escribe la ruta relativa exacta, por ejemplo bin/Game.exe.');
+      }
+
+      const baseSlug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 42);
+      const slug = (baseSlug || 'game') + '-' + crypto.randomBytes(4).toString('hex');
+      const gameId = 'game-' + slug;
+      const packageFilename = slug + '-' + version + '.zip';
+      publishedPath = path.join(getPackagesDir(), packageFilename);
+
+      const manifest = {
+        version,
+        manifestSha256: packageSha256,
+        packageFormat: 'zip',
+        packageKind: 'licensed',
+        chunkSizeBytes: 65536,
+        files: inspected.files,
+      };
+
+      await fs.promises.rename(uploadPath, publishedPath);
+      failureStatus = 500;
+      db.exec('BEGIN IMMEDIATE');
+      transactionStarted = true;
+      db.prepare(\`
+        INSERT INTO games (
+          id, slug, title, category, category_label, description, cover_url, accent_color,
+          platforms_json, version, size_bytes, size_label, adapter_type, executable_name,
+          default_launch_args, min_requirements, rec_requirements, compatibility,
+          license_notice, is_featured, is_multiplayer_lan, supports_streaming, total_downloads,
+          manifest_json, package_filename
+        ) VALUES (?, ?, ?, ?, ?, ?, '', '#39FF14', '["windows"]', ?, ?, ?, 'generic-exe', ?, '', 'Windows 10/11', 'Windows 10/11', 'Windows 10/11 · pendiente de validar', ?, 0, 0, 0, 0, ?, ?)
+      \`).run(
+        gameId,
+        slug,
+        title,
+        category,
+        category.charAt(0).toUpperCase() + category.slice(1),
+        description || 'Paquete aportado por administración para instalación local.',
+        version,
+        receivedBytes,
+        formatBytes(receivedBytes),
+        executable.relativePath,
+        'Declaración del administrador: ' + licenseNotice,
+        JSON.stringify(manifest),
+        packageFilename
+      );
+      recordAuditLog(
+        req.user!.username,
+        'LICENSED_PACKAGE_IMPORTED',
+        'Game',
+        gameId,
+        'Paquete ZIP importado y manifiesto generado. Hash SHA-256: ' + packageSha256
+      );
+      db.exec('COMMIT');
+      transactionStarted = false;
+      publishedPath = null;
+
+      broadcastWs('store:game-published', { gameId, title });
+      res.status(201).json({
+        gameId,
+        title,
+        version,
+        packageSha256,
+        packageSizeBytes: receivedBytes,
+        filesCount: inspected.files.length,
+        totalUnpackedBytes: inspected.totalUnpackedBytes,
+      });
+    } catch (error) {
+      if (transactionStarted) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // The connection may already have rolled back.
+        }
+      }
+      if (publishedPath) {
+        await fs.promises.rm(publishedPath, { force: true }).catch(() => undefined);
+      }
+      if (!res.headersSent) {
+        const message = error instanceof Error ? error.message : 'No se pudo importar el paquete.';
+        res.status(failureStatus).json({ error: message });
+      }
+    } finally {
+      await fs.promises.rm(uploadPath, { force: true }).catch(() => undefined);
+    }
+  }
+);
+
+app.post('/api/admin/games/demo', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
   const { title, category, categoryLabel, description, version, executableName, adapterType, licenseNotice } =
     req.body as Record<string, string>;
 

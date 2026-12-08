@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "node -e \"const fs=require('node:fs'); for (const p of ['dist','server.js']) fs.rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/core/platformLogic.test.ts src/core/frontendHelpers.test.ts",
+    "test": "tsx --test src/core/platformLogic.test.ts src/core/frontendHelpers.test.ts server/gamePackageImport.test.ts",
     "test:load": "tsx tests/load_test_200_users.ts",
     "launcher:install": "npm --prefix platforms/zy-crak-launcher-tauri install",
     "launcher:dev": "npm --prefix platforms/zy-crak-launcher-tauri run dev",

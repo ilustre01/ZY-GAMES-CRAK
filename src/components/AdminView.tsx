@@ -11,7 +11,7 @@ import {
   Server,
   Activity,
 } from 'lucide-react';
-import type { AuditLogEntry, GameServerRecord, SystemTelemetry } from '../core/types';
+import type { AuditLogEntry, GameImportMetadata, GameImportResult, GameCategorySlug, GameServerRecord, SystemTelemetry } from '../core/types';
 
 interface AdminUserRow {
   id: string;
@@ -30,16 +30,7 @@ interface AdminViewProps {
   auditLogs: AuditLogEntry[];
   onRequireAuth: () => void;
   onToggleInternet: (enabled: boolean) => Promise<void>;
-  onAddGame: (payload: {
-    title: string;
-    category: string;
-    categoryLabel: string;
-    description: string;
-    version: string;
-    executableName: string;
-    adapterType: string;
-    licenseNotice: string;
-  }) => Promise<void>;
+  onImportGame: (file: File, metadata: GameImportMetadata) => Promise<GameImportResult>;
   onToggleServer: (serverId: string) => Promise<void>;
   onUpdateUserRole: (userId: string, role: 'admin' | 'moderator' | 'player') => Promise<void>;
   onToggleBanUser: (userId: string, banned: boolean) => Promise<void>;
@@ -55,7 +46,7 @@ export function AdminView({
   auditLogs,
   onRequireAuth,
   onToggleInternet,
-  onAddGame,
+  onImportGame,
   onToggleServer,
   onUpdateUserRole,
   onToggleBanUser,
@@ -63,7 +54,11 @@ export function AdminView({
   onRestoreBackup,
 }: AdminViewProps) {
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('accion');
+  const [category, setCategory] = useState<GameCategorySlug>('accion');
+  const [packageFile, setPackageFile] = useState<File | null>(null);
+  const [licenseConfirmed, setLicenseConfirmed] = useState(false);
+  const [licenseNotice, setLicenseNotice] = useState('Contenido propio o autorizado para distribución.');
+  const [isImporting, setIsImporting] = useState(false);
   const [version, setVersion] = useState('1.0.0');
   const [executableName, setExecutableName] = useState('');
   const [description, setDescription] = useState('');
@@ -199,31 +194,60 @@ export function AdminView({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!title.trim() || !executableName.trim()) return;
-            await onAddGame({
-              title,
-              category,
-              categoryLabel: category.charAt(0).toUpperCase() + category.slice(1),
-              description: description || 'Juego autorizado publicado por administración local.',
-              version,
-              executableName,
-              adapterType: 'generic-exe',
-              licenseNotice: 'Paquete verificado por ZY CRAK ADMIN para red local.',
-            });
-            setTitle('');
-            setExecutableName('');
-            setDescription('');
-            setAdminMessage('Videojuego publicado con manifiesto SHA-256 en ZY CRAK STORE.');
+            if (!packageFile) {
+              setAdminMessage('Selecciona un archivo ZIP que contenga el juego y su ejecutable.');
+              return;
+            }
+            if (packageFile.size > 4 * 1024 ** 3 - 1) {
+              setAdminMessage('El ZIP supera el límite actual de 4 GiB.');
+              return;
+            }
+            if (!licenseConfirmed) {
+              setAdminMessage('Confirma que tienes derechos para distribuir todos los archivos del paquete.');
+              return;
+            }
+
+            setIsImporting(true);
+            try {
+              const result = await onImportGame(packageFile, {
+                title,
+                category,
+                version,
+                executableName,
+                description,
+                licenseNotice,
+                licenseConfirmed: true,
+              });
+              setAdminMessage(
+                'Paquete publicado: ' + result.title + ' · ' + result.filesCount +
+                ' archivos · SHA-256 ' + result.packageSha256
+              );
+              setTitle('');
+              setVersion('1.0.0');
+              setExecutableName('');
+              setDescription('');
+              setPackageFile(null);
+              setLicenseConfirmed(false);
+            } catch (error) {
+              setAdminMessage('No se publicó el paquete: ' + (error instanceof Error ? error.message : 'error desconocido'));
+            } finally {
+              setIsImporting(false);
+            }
           }}
           className="space-y-4 rounded-xl border border-white/10 bg-[#101419] p-6 lg:col-span-5"
         >
           <h2 className="flex items-center gap-2 font-display text-2xl font-bold text-white">
             <Plus className="h-5 w-5 text-[#39FF14]" />
-            <span>Añadir Juego Autorizado a ZY CRAK STORE</span>
+            <span>Importar paquete autorizado a ZY CRAK STORE</span>
           </h2>
+          <p className="text-xs leading-relaxed text-[#94A3B8]">
+            Sube un ZIP32 de hasta 4 GiB. El servidor inspecciona las rutas, calcula hashes de cada archivo en
+            streaming y exige que el ejecutable indicado exista dentro del paquete.
+          </p>
           <input
             type="text"
             required
+            maxLength={120}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Título del videojuego"
@@ -232,7 +256,7 @@ export function AdminView({
           <div className="grid grid-cols-2 gap-3">
             <select
               value={category}
-              onChange={(e) => setCategory(e.target.value)}
+              onChange={(e) => setCategory(e.target.value as GameCategorySlug)}
               className="rounded-lg border border-white/15 bg-[#07090B] px-3 py-2 text-xs text-white"
             >
               <option value="minecraft">Minecraft</option>
@@ -249,6 +273,9 @@ export function AdminView({
             </select>
             <input
               type="text"
+              required
+              maxLength={32}
+              pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,31}"
               value={version}
               onChange={(e) => setVersion(e.target.value)}
               placeholder="Versión"
@@ -258,22 +285,63 @@ export function AdminView({
           <input
             type="text"
             required
+            maxLength={1024}
             value={executableName}
             onChange={(e) => setExecutableName(e.target.value)}
-            placeholder="Ejecutable (ej. GameClient.exe)"
+            placeholder="Ruta del EXE dentro del ZIP (ej. bin/Game.exe)"
             className="w-full rounded-lg border border-white/15 bg-[#07090B] px-3 py-2 font-mono-tabular text-xs text-white"
           />
           <input
             type="text"
+            maxLength={800}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Descripción breve para el catálogo"
             className="w-full rounded-lg border border-white/15 bg-[#07090B] px-3 py-2 text-xs text-white"
           />
-          <button type="submit" className="w-full rounded-lg bg-[#39FF14] px-4 py-2.5 text-sm font-bold text-[#07090B]">
-            Generar Manifiesto SHA-256 y Publicar
+          <input
+            key={packageFile ? packageFile.name + packageFile.lastModified : 'no-package'}
+            type="file"
+            required
+            accept=".zip,application/zip"
+            onChange={(e) => setPackageFile(e.currentTarget.files?.[0] || null)}
+            className="w-full rounded-lg border border-white/15 bg-[#07090B] px-3 py-2 text-xs text-white file:mr-3 file:rounded file:border-0 file:bg-[#39FF14] file:px-3 file:py-1 file:text-xs file:font-bold file:text-[#07090B]"
+          />
+          {packageFile && (
+            <p className="font-mono-tabular text-[11px] text-[#94A3B8]">
+              {packageFile.name} · {(packageFile.size / 1024 ** 2).toFixed(1)} MiB
+            </p>
+          )}
+          <textarea
+            required
+            minLength={8}
+            maxLength={500}
+            value={licenseNotice}
+            onChange={(e) => setLicenseNotice(e.target.value)}
+            rows={2}
+            placeholder="Declaración de titularidad o autorización de distribución"
+            className="w-full rounded-lg border border-white/15 bg-[#07090B] px-3 py-2 text-xs text-white"
+          />
+          <label className="flex items-start gap-2 text-xs leading-relaxed text-[#CBD5E1]">
+            <input
+              type="checkbox"
+              checked={licenseConfirmed}
+              onChange={(e) => setLicenseConfirmed(e.target.checked)}
+              className="mt-0.5 accent-[#39FF14]"
+            />
+            <span>
+              Confirmo que soy titular de estos archivos o tengo autorización para distribuirlos. No incluyo copias
+              de juegos protegidos sin permiso ni archivos destinados a eludir DRM.
+            </span>
+          </label>
+          <button
+            type="submit"
+            disabled={isImporting || !packageFile || !licenseConfirmed}
+            className="w-full rounded-lg bg-[#39FF14] px-4 py-2.5 text-sm font-bold text-[#07090B] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isImporting ? 'Validando y publicando ZIP…' : 'Validar ZIP, generar SHA-256 y publicar'}
           </button>
-        </form>
+        </form> </form>
 
         <div className="space-y-4 rounded-xl border border-white/10 bg-[#101419] p-6 lg:col-span-7">
           <h2 className="font-display text-2xl font-bold text-white">ZY CRAK GAME SERVERS & Respaldo</h2>

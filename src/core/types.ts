@@ -24,6 +24,26 @@ export interface GameManifestFile {
   chunks: number;
 }
 
+export interface GameImportMetadata {
+  title: string;
+  category: GameCategorySlug;
+  version: string;
+  executableName: string;
+  description: string;
+  licenseNotice: string;
+  licenseConfirmed: boolean;
+}
+
+export interface GameImportResult {
+  gameId: string;
+  title: string;
+  version: string;
+  packageSha256: string;
+  packageSizeBytes: number;
+  filesCount: number;
+  totalUnpackedBytes: number;
+}
+
 export interface GameManifest {
   version: string;
   manifestSha256: string;
