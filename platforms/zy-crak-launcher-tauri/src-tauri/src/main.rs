@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -91,7 +91,7 @@ fn is_safe_game_id(value: &str) -> bool {
 
 fn is_private_or_local_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ipv4) => ipv4.is_loopback() || ipv4.is_private() || ipv4.is_link_local() || ipv4 == Ipv4Addr::UNSPECIFIED,
+        IpAddr::V4(ipv4) => ipv4.is_loopback() || ipv4.is_private() || ipv4.is_link_local(),
         IpAddr::V6(ipv6) => {
             ipv6.is_loopback()
                 || ipv6.is_unspecified()
@@ -438,6 +438,14 @@ async fn install_game(
         && executable_path.canonicalize()
             .map(|path| path.starts_with(&target_dir))
             .unwrap_or(false);
+
+    if !demo_package && !executable_available {
+        let _ = fs::remove_dir_all(&target_dir);
+        return Err(format!(
+            "No se encontró el ejecutable autorizado {} dentro del paquete. La carpeta se retiró y no se marcó como instalada.",
+            executable_name
+        ));
+    }
 
     report_progress(&on_progress, "completed", downloaded, expected_size_bytes, "Instalación verificada y guardada en disco.");
     Ok(InstallResult {
