@@ -12,7 +12,7 @@ import {
   Download,
 } from 'lucide-react';
 import type { DownloadTask, GameRecord, LibraryEntry } from '../core/types';
-import { formatBytes } from '../core/platformLogic';
+import { formatBytes } from '../core/frontendHelpers';
 
 interface LibraryViewProps {
   games: GameRecord[];
