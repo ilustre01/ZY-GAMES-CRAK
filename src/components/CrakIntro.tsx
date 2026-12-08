@@ -15,7 +15,7 @@ export function CrakIntro({ adminClaimed, onStart, onConfigure, onEnterGuest }: 
         <div className="flex items-center justify-between border-b border-white/10 bg-[#090C10] px-5 py-3">
           <div className="flex items-center gap-2.5">
             <img
-              src="/src/assets/images/zy_crak_logo_1796707082899.jpg"
+              src="/assets/images/zy_crak_logo_1796707082899.jpg"
               alt="Logo ZY GAMES CRAK"
               referrerPolicy="no-referrer"
               className="h-7 w-7 rounded-md border border-white/15 object-cover"
@@ -79,7 +79,7 @@ export function CrakIntro({ adminClaimed, onStart, onConfigure, onEnterGuest }: 
 
           <div className="relative min-h-[300px] overflow-hidden bg-[#07090B] lg:col-span-6">
             <img
-              src="/src/assets/images/cover_tactical_strike_1796707083650.jpg"
+              src="/assets/images/cover_tactical_strike_1796707083650.jpg"
               alt="Operadores tácticos ZY GAMES CRAK"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
