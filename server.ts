@@ -44,6 +44,29 @@ const PORT = Number(process.env.PORT || 3000);
 const STARTED_AT = Date.now();
 
 const app = express();
+
+// Tauri's production Windows WebView uses http://tauri.localhost.
+// Allow only that desktop origin; ordinary web deployments remain same-origin.
+const TAURI_WINDOWS_ORIGIN = 'http://tauri.localhost';
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin === TAURI_WINDOWS_ORIGIN) {
+    res.setHeader('Access-Control-Allow-Origin', TAURI_WINDOWS_ORIGIN);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range');
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges,Content-Range,Content-Length,X-ZY-CRAK-SHA256');
+  }
+  if (req.method === 'OPTIONS') {
+    if (origin !== TAURI_WINDOWS_ORIGIN) {
+      res.status(403).end();
+      return;
+    }
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 
 // Limitador de tasa en memoria para proteger endpoints locales frente a abuso
