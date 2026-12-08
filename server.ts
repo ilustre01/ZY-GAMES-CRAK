@@ -10,6 +10,7 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   db,
+  createLocalPackageArtifact,
   getBackupsDir,
   getPackagesDir,
   initializeDatabase,
@@ -474,6 +475,7 @@ app.get('/api/store/games', (req, res) => {
       isMultiplayerLan: Boolean(r.is_multiplayer_lan),
       supportsStreaming: Boolean(r.supports_streaming),
       totalDownloads: Number(r.total_downloads),
+      isDemoPackage: JSON.parse(String(r.manifest_json)).packageKind === 'demo-fixture',
       manifest: JSON.parse(String(r.manifest_json)),
     }));
 
@@ -484,42 +486,35 @@ app.post('/api/admin/games', requireAuth, requireAdmin, (req: AuthenticatedReque
   const { title, category, categoryLabel, description, version, executableName, adapterType, licenseNotice } =
     req.body as Record<string, string>;
 
-  if (!title || !category || !executableName) {
+  if (!title?.trim() || !category?.trim() || !executableName?.trim()) {
     res.status(400).json({ error: 'Título, categoría y ejecutable son obligatorios.' });
     return;
   }
 
-  const slug = title
+  const baseSlug = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
-    .slice(0, 50);
-  const id = `game-${slug}-${crypto.randomBytes(2).toString('hex')}`;
-  const cleanVersion = (version || '1.0.0').trim();
-  const filename = `${slug}-${cleanVersion}.zycrak.bin`;
-  const packagePath = path.resolve(getPackagesDir(), filename);
+    .slice(0, 42);
+  const slug = `${baseSlug || 'game'}-${crypto.randomBytes(2).toString('hex')}`;
+  const id = `game-${slug}`;
+  const cleanVersion = (version || '1.0.0').trim().replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32);
 
-  if (!packagePath.startsWith(getPackagesDir() + path.sep)) {
-    res.status(400).json({ error: 'Nombre de paquete inválido.' });
+  let artifact: ReturnType<typeof createLocalPackageArtifact>;
+  try {
+    artifact = createLocalPackageArtifact(slug, title.trim(), cleanVersion, 256);
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
     return;
   }
 
-  const content = Buffer.from(
-    JSON.stringify({
-      platform: 'ZY GAMES CRAK',
-      title,
-      version: cleanVersion,
-      executableName,
-      addedBy: req.user!.username,
-    })
-  );
-  fs.writeFileSync(packagePath, content);
-  const sha256 = computeSha256(content);
   const manifest = {
     version: cleanVersion,
-    manifestSha256: sha256,
+    manifestSha256: artifact.sha256,
+    packageFormat: 'zip',
+    packageKind: 'demo-fixture',
     chunkSizeBytes: 65536,
-    files: [{ relativePath: filename, sizeBytes: content.length, sha256, chunks: 1 }],
+    files: artifact.files,
   };
 
   db.prepare(`
@@ -532,23 +527,23 @@ app.post('/api/admin/games', requireAuth, requireAdmin, (req: AuthenticatedReque
     ) VALUES (?, ?, ?, ?, ?, ?, '', '#39FF14', '["windows"]', ?, ?, ?, ?, ?, '--lan', 'Core i3 · 4 GB RAM', 'Core i5 · 8 GB RAM', 'Windows 10/11', ?, 0, 1, 1, 0, ?, ?)
   `).run(
     id,
-    `${slug}-${crypto.randomBytes(2).toString('hex')}`,
+    slug,
     title.trim(),
     category.trim(),
     (categoryLabel || category).trim(),
-    (description || 'Paquete local autorizado en ZY GAMES CRAK.').trim(),
+    (description || 'Paquete de demostración para validar el instalador local.').trim(),
     cleanVersion,
-    content.length,
-    formatBytes(content.length),
+    artifact.sizeBytes,
+    formatBytes(artifact.sizeBytes),
     adapterType || 'generic-exe',
     executableName.trim(),
-    (licenseNotice || 'Autorizado por administrador local para red LAN.').trim(),
+    (licenseNotice || 'Paquete de demostración; no contiene un juego ejecutable.').trim(),
     JSON.stringify(manifest),
-    filename
+    artifact.filename
   );
 
-  recordAuditLog(req.user!.username, 'GAME_PUBLISHED', 'Game', id, `Juego añadido a ZY CRAK STORE: ${title}`);
-  res.status(201).json({ id, title, sha256 });
+  recordAuditLog(req.user!.username, 'DEMO_PACKAGE_PUBLISHED', 'Game', id, `Paquete de demostración añadido: ${title}`);
+  res.status(201).json({ id, title, sha256: artifact.sha256, isDemoPackage: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -616,7 +611,14 @@ app.post('/api/downloads/start', requireAuth, (req: AuthenticatedRequest, res) =
     return;
   }
 
-  const manifest = JSON.parse(String(game.manifest_json));
+  const manifest = JSON.parse(String(game.manifest_json)) as {
+    manifestSha256?: string;
+    packageFormat?: string;
+  };
+  if (manifest.packageFormat !== 'zip' || !manifest.manifestSha256) {
+    res.status(409).json({ error: 'Este paquete todavía no tiene un formato de instalación ZIP compatible.' });
+    return;
+  }
   const id = crypto.randomUUID();
   const totalBytes = Number(game.size_bytes);
   const totalChunks = Math.max(1, Math.ceil(totalBytes / 65536));
@@ -798,7 +800,7 @@ app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) =>
     actualSha256?: string;
   };
 
-  const allowedStatuses = new Set(['queued', 'downloading', 'paused', 'verifying', 'completed', 'failed']);
+  const allowedStatuses = new Set(['queued', 'downloading', 'paused', 'verifying', 'installing', 'completed', 'failed']);
   const nextStatus = status || String(download.status);
   const totalBytes = Number(download.total_bytes);
   const totalChunks = Number(download.total_chunks);
@@ -893,26 +895,107 @@ app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) =>
     return;
   }
 
-  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown>;
-  const sanitized = sanitizeLaunchConfiguration(String(entry.install_path), String(entry.custom_args));
+  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown> | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Videojuego no encontrado.' });
+    return;
+  }
+  const gameManifest = JSON.parse(String(game.manifest_json)) as { packageKind?: string };
+  if (gameManifest.packageKind === 'demo-fixture') {
+    res.status(409).json({ error: 'Este paquete es una demo técnica y no incluye un videojuego ejecutable.' });
+    return;
+  }
 
-  // This API currently prepares a command preview only. The native Tauri
-  // bridge is not connected to React yet, so do not claim the game started
-  // or increase play time until the native launcher confirms the process.
+  const sanitized = sanitizeLaunchConfiguration(String(entry.install_path), String(entry.custom_args));
   recordAuditLog(req.user!.username, 'GAME_LAUNCH_PREPARED', 'Game', gameId, `Preparado con adaptador ${game.adapter_type}`);
 
   res.json({
     launched: false,
     prepared: true,
-    message: 'Comando preparado. La ejecución real requiere conectar el cliente nativo Tauri.',
     adapterType: String(game.adapter_type),
     executable: String(game.executable_name),
     installPath: sanitized.safeInstallPath,
     args: sanitized.safeArgs,
-    commandPreview: `"${sanitized.safeInstallPath}\\${String(game.executable_name)}" ${sanitized.safeArgs.join(' ')}`.trim(),
+    commandPreview: `"${sanitized.safeInstallPath}\\\\${String(game.executable_name)}" ${sanitized.safeArgs.join(' ')}`.trim(),
   });
 });
 
+
+app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { downloadId, gameId, version, actualSha256, installPath } = req.body as {
+    downloadId?: string;
+    gameId?: string;
+    version?: string;
+    actualSha256?: string;
+    installPath?: string;
+  };
+
+  if (!downloadId || !gameId || !version || !actualSha256 || !installPath) {
+    res.status(400).json({ error: 'Faltan datos de confirmación de instalación.' });
+    return;
+  }
+
+  const download = db.prepare(
+    'SELECT * FROM downloads WHERE id = ? AND user_id = ? AND game_id = ?'
+  ).get(downloadId, req.user!.sub, gameId) as Record<string, unknown> | undefined;
+  if (!download || String(download.status) !== 'completed') {
+    res.status(409).json({ error: 'La transferencia no está completada para esta cuenta y videojuego.' });
+    return;
+  }
+
+  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown> | undefined;
+  if (!game || String(game.version) !== version || String(download.version) !== version) {
+    res.status(409).json({ error: 'La versión del paquete no coincide con el catálogo.' });
+    return;
+  }
+
+  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string; packageFormat?: string };
+  const submittedHash = actualSha256.trim().toLowerCase();
+  if (
+    manifest.packageFormat !== 'zip' ||
+    !manifest.manifestSha256 ||
+    submittedHash !== String(manifest.manifestSha256).toLowerCase() ||
+    submittedHash !== String(download.expected_sha256).toLowerCase() ||
+    submittedHash !== String(download.actual_sha256).toLowerCase()
+  ) {
+    res.status(422).json({ error: 'La huella del paquete instalado no coincide con el manifiesto del servidor.' });
+    return;
+  }
+
+  let sanitizedPath: string;
+  try {
+    sanitizedPath = sanitizeLaunchConfiguration(installPath, '').safeInstallPath;
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+    return;
+  }
+  const installedFolder = sanitizedPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase();
+  if (installedFolder !== String(game.slug).toLowerCase()) {
+    res.status(400).json({ error: 'La carpeta de instalación debe terminar con el identificador del videojuego.' });
+    return;
+  }
+
+  db.prepare(`
+    INSERT INTO library_entries (
+      user_id, game_id, installed, install_path, custom_args, play_time_minutes,
+      last_played_at, is_favorite, installed_version, integrity_status
+    ) VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
+    ON CONFLICT(user_id, game_id) DO UPDATE SET
+      installed = 1,
+      install_path = excluded.install_path,
+      installed_version = excluded.installed_version,
+      integrity_status = 'verified'
+  `).run(
+    req.user!.sub,
+    gameId,
+    sanitizedPath,
+    String(game.default_launch_args),
+    version
+  );
+
+  recordAuditLog(req.user!.username, 'GAME_INSTALLED', 'Game', gameId, `Instalación local confirmada en ${sanitizedPath}`);
+  res.status(201).json({ installed: true, installPath: sanitizedPath, version, integrityStatus: 'verified' });
+});
 app.patch('/api/library/config', requireAuth, (req: AuthenticatedRequest, res) => {
   const { gameId, installPath, customArgs } = req.body as {
     gameId?: string;
