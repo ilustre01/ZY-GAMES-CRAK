@@ -1,10 +1,39 @@
 const API_SERVER_STORAGE_KEY = 'zy-crak-server-url';
 const DEFAULT_LOCAL_SERVER = 'http://127.0.0.1:3000';
 
+export interface DesktopServerStartupStatus {
+  running: boolean;
+  message: string;
+  log_path: string;
+}
+
+declare global {
+  interface Window {
+    __TAURI__?: {
+      core?: {
+        invoke<T>(command: string): Promise<T>;
+      };
+    };
+  }
+}
+
+export async function getDesktopServerStartupStatus(): Promise<DesktopServerStartupStatus | null> {
+  if (typeof window === 'undefined') return null;
+
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) return null;
+
+  try {
+    return await invoke<DesktopServerStartupStatus>('get_server_startup_status');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolve the API endpoint for browser and packaged Tauri builds.
- * A packaged Tauri WebView has its own origin, so relative /api requests
- * must be directed to the separately installed LAN server.
+ * A packaged Tauri WebView has its own origin, so API requests must be
+ * directed to the local or configured LAN server.
  */
 export function resolveApiBaseUrl(
   origin: string,
@@ -93,11 +122,27 @@ export async function apiRequest<T>(
     headers['Authorization'] = `Bearer ${options.token}`;
   }
 
-  const response = await fetch(apiUrl(path), {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), {
+      method: options.method || 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      const nativeStatus = await getDesktopServerStartupStatus();
+      if (nativeStatus && !nativeStatus.running) {
+        const logHint = nativeStatus.log_path ? ` Registro de diagnóstico: ${nativeStatus.log_path}` : '';
+        throw new Error(`${nativeStatus.message}${logHint}`);
+      }
+      if (nativeStatus?.running) {
+        throw new Error(`ZY CRAK SERVER se inició, pero no responde en ${getApiBaseUrl()}. Revisa CRAK SETTINGS y configura http://127.0.0.1:3000 si el servidor está en este mismo PC.`);
+      }
+      throw new Error(`No se pudo conectar con ZY CRAK SERVER en ${getApiBaseUrl()}. En Windows, instala la versión del launcher que incluye el servidor local o inicia el servicio LAN.`);
+    }
+    throw error;
+  }
 
   const contentType = response.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await response.json() : await response.text();

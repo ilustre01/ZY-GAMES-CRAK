@@ -8,6 +8,7 @@
     "devUrl": "http://localhost:3000"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "ZY GAMES CRAK — ZY CRAK LAUNCHER",
@@ -28,6 +29,11 @@
     "publisher": "ZY GAMES CRAK",
     "icon": [
       "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/node.exe",
+      "resources/server.cjs",
+      "resources/dist/"
     ]
   }
 }

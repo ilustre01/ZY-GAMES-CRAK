@@ -39,23 +39,38 @@
 - Respeta siempre las licencias legítimas de videojuegos comerciales: ZY CRAK STORE y sus adaptadores (incluyendo Minecraft PaperMC LAN y GTA OpenMP/FiveM Bridge) verifican y distribuyen configuraciones, paquetes libres o copias debidamente autorizadas.
 
 
-## 7. Compilación y verificación de instaladores Windows (MSI + NSIS)
+## 7. Instalación Windows integrada (servidor + launcher)
 
-El lanzador de escritorio es un cliente Tauri 2. Los instaladores MSI y NSIS instalan ese cliente; **no incluyen el nodo servidor ni archivos de videojuegos**. Instala y arranca primero ZY CRAK SERVER en el equipo maestro con los pasos de la sección 2. El cliente empaquetado usa por defecto `http://127.0.0.1:3000`; si el servidor está en otro equipo, cambia la dirección en **CRAK SETTINGS** a la IP LAN del equipo maestro.
+Los instaladores MSI y NSIS incluyen ahora el launcher, el servidor local Node.js, su runtime portátil y la interfaz web. No necesitas instalar Node.js por separado ni ejecutar scripts para arrancar el servidor en el uso normal.
 
-En un entorno Windows 10/11 de 64 bits con Rust MSVC, Microsoft C++ Build Tools, WebView2, WiX Toolset v3, NSIS y la característica opcional VBScript habilitada para crear MSI:
+Al abrir ZY GAMES CRAK, el launcher inicia automáticamente ZY CRAK SERVER en el puerto 3000, prepara la base SQLite y comprueba `/api/health` antes de presentar el inicio de sesión. Los datos persisten en la carpeta de datos de la aplicación del usuario de Windows, fuera de la carpeta del programa. El registro del servidor se guarda en la subcarpeta `logs/server.log`. Si el puerto 3000 está ocupado o el servidor no arranca, la pantalla muestra el diagnóstico y la ruta del registro.
+
+Para desarrollar o ejecutar el servidor de forma manual desde el repositorio, siguen disponibles los scripts:
+```powershell
+.\scripts\windows\install.ps1
+.\scripts\windows\start.ps1
+.\scripts\windows\health-check.ps1
+```
+
+## 8. Compilación y verificación de instaladores Windows (MSI + NSIS)
+
+En Windows 10/11 de 64 bits, instala Node.js 22+, Bun, Rust MSVC, Microsoft C++ Build Tools, WebView2, WiX Toolset v3 y NSIS. Ejecuta:
 
 ```powershell
 bun install --frozen-lockfile
 bun run lint
 bun run test
 bun run build
+node scripts/prepare-windows-bundle.mjs
+node scripts/verify-server-bundle.mjs
 cargo install tauri-cli --locked
 Push-Location platforms\zy-crak-launcher-tauri
 cargo tauri build --bundles msi,nsis
 Pop-Location
 ```
 
-Los paquetes se generan en `platforms\zy-crak-launcher-tauri\src-tauri\target\release\bundle\msi` y `...\bundle\nsis`. El workflow **Windows Desktop Installers** repite las comprobaciones en Windows Server 2022, instala y desinstala ambos formatos en el runner y publica los instaladores junto con sus hashes SHA-256 como artefacto de GitHub Actions.
+El paso de preparación compila el servidor TypeScript a un bundle de producción, copia el runtime Node.js portátil y añade la interfaz web al paquete de recursos de Tauri. La verificación inicia ese mismo bundle con una base de datos temporal y prueba tanto `/api/health` como `/api/auth/bootstrap-status` antes de crear los instaladores.
 
-La verificación de CI comprueba el empaquetado y el ciclo de instalación/desinstalación del cliente. La prueba final en un PC de escritorio real debe hacerse con el servidor LAN activo y un paquete de prueba del que tengas autorización de uso y distribución; esta prueba no se puede afirmar completada hasta ejecutarla en ese equipo.
+Los paquetes se generan en `platforms\zy-crak-launcher-tauri\src-tauri\target\release\bundle\msi` y `...\bundle\nsis`. El workflow **Windows Desktop Installers** instala y desinstala ambos formatos en el runner de Windows y publica los instaladores junto con sus hashes SHA-256.
+
+La prueba de CI no sustituye la comprobación final en un PC Windows real conectado a la red local.

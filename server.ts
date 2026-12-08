@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
+
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   db,
@@ -1696,6 +1696,7 @@ app.get('/api/packages/bundle-index', (_req, res) => {
 // ---------------------------------------------------------------------------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

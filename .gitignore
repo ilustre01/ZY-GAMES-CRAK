@@ -6,3 +6,4 @@ coverage/
 *.log
 .env*
 !.env.example
+platforms/zy-crak-launcher-tauri/src-tauri/resources/

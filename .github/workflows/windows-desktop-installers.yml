@@ -26,6 +26,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js 22 runtime for the embedded server
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -45,6 +50,7 @@ jobs:
               throw "No se encontró $tool en el runner Windows. Se necesita WiX Toolset v3 y NSIS."
             }
           }
+          node --version
           rustc --version
           cargo --version
           bun --version
@@ -60,6 +66,15 @@ jobs:
 
       - name: Build production frontend
         run: bun run build
+
+      - name: Bundle the local server and portable Node.js runtime
+        shell: pwsh
+        run: |
+          $env:ZY_CRAK_NODE_EXE = (Get-Command node).Source
+          node scripts/prepare-windows-bundle.mjs
+
+      - name: Start and test the exact embedded server bundle
+        run: node scripts/verify-server-bundle.mjs
 
       - name: Install Tauri CLI
         run: cargo install tauri-cli --locked

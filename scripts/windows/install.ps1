@@ -7,8 +7,14 @@ param(
 Write-Host "=== INSTALADOR OFICIAL ZY GAMES CRAK ===" -ForegroundColor Green
 Set-Location $InstallDir
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+$nodeCommand = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCommand) {
   Write-Error "Node.js 22+ es requerido. Instala Node.js LTS antes de continuar."
+  exit 1
+}
+$nodeMajor = [int](& $nodeCommand.Source -p "Number(process.versions.node.split('.')[0])")
+if ($nodeMajor -lt 22) {
+  Write-Error "ZY CRAK SERVER necesita Node.js 22 o superior."
   exit 1
 }
 
