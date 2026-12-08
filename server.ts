@@ -792,48 +792,103 @@ app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) =>
     actualSha256?: string;
   };
 
+  const allowedStatuses = new Set(['queued', 'downloading', 'paused', 'verifying', 'completed', 'failed']);
   const nextStatus = status || String(download.status);
+  const totalBytes = Number(download.total_bytes);
+  const totalChunks = Number(download.total_chunks);
   const nextBytes = bytesDownloaded !== undefined ? Number(bytesDownloaded) : Number(download.bytes_downloaded);
   const nextChunks = chunksCompleted !== undefined ? Number(chunksCompleted) : Number(download.chunks_completed);
   const nextSpeed = speedLimitKbps !== undefined ? Number(speedLimitKbps) : Number(download.speed_limit_kbps);
   const nextPriority = priority !== undefined ? Number(priority) : Number(download.priority);
-  const nextActualHash = actualSha256 !== undefined ? actualSha256 : String(download.actual_sha256);
-  const verified =
-    nextActualHash.length === 64 &&
-    nextActualHash.toLowerCase() === String(download.expected_sha256).toLowerCase()
-      ? 1
-      : Number(download.verified_sha256);
+  const nextActualHash = actualSha256 !== undefined ? String(actualSha256) : String(download.actual_sha256);
 
+  if (!allowedStatuses.has(nextStatus)) {
+    res.status(400).json({ error: 'Estado de descarga inválido.' });
+    return;
+  }
+  if (!Number.isSafeInteger(nextBytes) || nextBytes < 0 || nextBytes > totalBytes) {
+    res.status(400).json({ error: 'El progreso de descarga está fuera de rango.' });
+    return;
+  }
+  if (!Number.isSafeInteger(nextChunks) || nextChunks < 0 || nextChunks > totalChunks) {
+    res.status(400).json({ error: 'El número de bloques completados está fuera de rango.' });
+    return;
+  }
+  if (!Number.isFinite(nextSpeed) || nextSpeed < 0 || nextSpeed > 102400) {
+    res.status(400).json({ error: 'El límite de velocidad no es válido.' });
+    return;
+  }
+  if (!Number.isInteger(nextPriority) || nextPriority < 1 || nextPriority > 10) {
+    res.status(400).json({ error: 'La prioridad debe estar entre 1 y 10.' });
+    return;
+  }
+
+  const clientHashMatchesExpected =
+    /^[a-f0-9]{64}$/i.test(nextActualHash) &&
+    nextActualHash.toLowerCase() === String(download.expected_sha256).toLowerCase();
+
+  if (nextStatus === 'completed' && (nextBytes !== totalBytes || !clientHashMatchesExpected)) {
+    res.status(400).json({ error: 'La descarga no ha comunicado el tamaño completo y un hash de cliente coincidente.' });
+    return;
+  }
+
+  // A hash supplied by a browser is client-reported, not server-verified.
+  // Keep verified_sha256 false until a native installer/server-side verification
+  // flow can independently verify the exact bytes written to the device.
+  const serverVerified = 0;
   const now = new Date().toISOString();
+
   db.prepare(`
     UPDATE downloads
     SET status = ?, bytes_downloaded = ?, chunks_completed = ?, speed_limit_kbps = ?, priority = ?,
         actual_sha256 = ?, verified_sha256 = ?, updated_at = ?
-    WHERE id = ?
-  `).run(nextStatus, nextBytes, nextChunks, nextSpeed, nextPriority, nextActualHash, verified, now, req.params.id);
+    WHERE id = ? AND user_id = ?
+  `).run(
+    nextStatus,
+    nextBytes,
+    nextChunks,
+    nextSpeed,
+    nextPriority,
+    nextActualHash,
+    serverVerified,
+    now,
+    req.params.id,
+    req.user!.sub
+  );
 
-  if (nextStatus === 'completed' && verified === 1) {
-    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(String(download.game_id)) as Record<string, unknown>;
-    const installPath = `C:\\ZyCrakGames\\${String(game.slug)}`;
-    db.prepare(`
-      INSERT INTO library_entries (user_id, game_id, installed, install_path, custom_args, play_time_minutes, last_played_at, is_favorite, installed_version, integrity_status)
-      VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
-      ON CONFLICT(user_id, game_id) DO UPDATE SET
-        installed = 1,
-        installed_version = excluded.installed_version,
-        integrity_status = 'verified'
-    `).run(req.user!.sub, String(download.game_id), installPath, String(game.default_launch_args), String(game.version));
+  if (nextStatus === 'completed') {
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(String(download.game_id)) as
+      | Record<string, unknown>
+      | undefined;
 
-    db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(String(download.game_id));
-    db.prepare('INSERT OR IGNORE INTO user_achievements (user_id, achievement_id, unlocked_at) VALUES (?, ?, ?)').run(
-      req.user!.sub,
-      'ach-2',
-      now
-    );
-    db.prepare('UPDATE users SET xp = xp + 150 WHERE id = ?').run(req.user!.sub);
+    if (game) {
+      const installPath = `C:\\\\ZyCrakGames\\\\${String(game.slug)}`;
+      // The game enters the user's library as downloaded, but NOT installed.
+      // Installation is only true after a future native client writes and verifies
+      // the package on that device.
+      db.prepare(`
+        INSERT OR IGNORE INTO library_entries (
+          user_id, game_id, installed, install_path, custom_args, play_time_minutes,
+          last_played_at, is_favorite, installed_version, integrity_status
+        ) VALUES (?, ?, 0, ?, ?, 0, NULL, 0, ?, 'needs_repair')
+      `).run(
+        req.user!.sub,
+        String(download.game_id),
+        installPath,
+        String(game.default_launch_args),
+        String(game.version)
+      );
+      db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(String(download.game_id));
+    }
   }
 
-  res.json({ ok: true, verifiedSha256: Boolean(verified) });
+  res.json({
+    ok: true,
+    verifiedSha256: false,
+    clientHashMatchesExpected,
+    installed: false,
+    message: 'Transferencia completada. La instalación local requiere el cliente nativo y verificación en disco.',
+  });
 });
 
 app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) => {
