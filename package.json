@@ -27,7 +27,9 @@
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
-    "ws": "^8.23.1"
+    "ws": "^8.23.1",
+    "@tauri-apps/api": "^2.0.0",
+    "fflate": "^0.8.2"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
