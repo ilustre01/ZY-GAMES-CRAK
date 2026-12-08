@@ -3,17 +3,25 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   db,
+  createLocalPackageArtifact,
   getBackupsDir,
   getPackagesDir,
   initializeDatabase,
   recordAuditLog,
 } from './server/db';
+import {
+  inspectZipPackage,
+  isSafePackageRelativePath,
+  MAX_PACKAGE_UPLOAD_BYTES,
+} from './server/gamePackageImport';
 import {
   AuthenticatedRequest,
   hashPassword,
@@ -42,6 +50,29 @@ const PORT = Number(process.env.PORT || 3000);
 const STARTED_AT = Date.now();
 
 const app = express();
+
+// Tauri's production Windows WebView uses http://tauri.localhost.
+// Allow only that desktop origin; ordinary web deployments remain same-origin.
+const TAURI_WINDOWS_ORIGIN = 'http://tauri.localhost';
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin === TAURI_WINDOWS_ORIGIN) {
+    res.setHeader('Access-Control-Allow-Origin', TAURI_WINDOWS_ORIGIN);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type,Range,X-ZY-CRAK-Metadata');
+    res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges,Content-Range,Content-Length,X-ZY-CRAK-SHA256');
+  }
+  if (req.method === 'OPTIONS') {
+    if (origin !== TAURI_WINDOWS_ORIGIN) {
+      res.status(403).end();
+      return;
+    }
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 
 // Limitador de tasa en memoria para proteger endpoints locales frente a abuso
@@ -196,10 +227,11 @@ app.get('/api/auth/bootstrap-status', (_req, res) => {
 
 app.post('/api/auth/claim-admin', rateLimit(15, 60_000), async (req, res) => {
   try {
-    const { username, displayName, password } = req.body as {
+    const { username, displayName, password, bootstrapPasscode } = req.body as {
       username?: string;
       displayName?: string;
       password?: string;
+      bootstrapPasscode?: string;
     };
 
     const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
@@ -219,9 +251,14 @@ app.post('/api/auth/claim-admin', rateLimit(15, 60_000), async (req, res) => {
       return;
     }
 
-    const envConfigured = isEnvAdminPasscodeConfigured();
-    if (envConfigured && !verifyEnvAdminPasscode(password)) {
-      res.status(403).json({ error: 'La contraseña maestra configurada en el entorno no coincide.' });
+    if (!isEnvAdminPasscodeConfigured()) {
+      res.status(503).json({
+        error: 'Configura ZY_CRAK_ADMIN_PASSCODE con al menos 16 caracteres en .env y reinicia el servidor antes de reclamar el administrador.',
+      });
+      return;
+    }
+    if (!verifyEnvAdminPasscode(bootstrapPasscode || '')) {
+      res.status(403).json({ error: 'El código inicial de administrador no coincide.' });
       return;
     }
 
@@ -467,52 +504,244 @@ app.get('/api/store/games', (req, res) => {
       isMultiplayerLan: Boolean(r.is_multiplayer_lan),
       supportsStreaming: Boolean(r.supports_streaming),
       totalDownloads: Number(r.total_downloads),
+      isDemoPackage: JSON.parse(String(r.manifest_json)).packageKind === 'demo-fixture',
       manifest: JSON.parse(String(r.manifest_json)),
     }));
 
   res.json(games);
 });
 
-app.post('/api/admin/games', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
+app.post(
+  '/api/admin/games/import',
+  requireAuth,
+  requireAdmin,
+  rateLimit(3, 60 * 60_000),
+  async (req: AuthenticatedRequest, res) => {
+    const uploadPath = path.join(getPackagesDir(), '.upload-' + crypto.randomUUID() + '.tmp');
+    let publishedPath: string | null = null;
+    let transactionStarted = false;
+    let failureStatus = 400;
+    let receivedBytes = 0;
+
+    try {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/zip') {
+        res.status(415).json({ error: 'Envía un archivo ZIP con Content-Type application/zip.' });
+        return;
+      }
+      if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') {
+        res.status(415).json({ error: 'No se admiten codificaciones HTTP adicionales en la subida.' });
+        return;
+      }
+
+      const metadataHeader = req.headers['x-zy-crak-metadata'];
+      if (typeof metadataHeader !== 'string' || metadataHeader.length > 8192) {
+        res.status(400).json({ error: 'Faltan los metadatos del paquete o son demasiado largos.' });
+        return;
+      }
+
+      let metadata: Record<string, unknown>;
+      try {
+        metadata = JSON.parse(decodeURIComponent(metadataHeader)) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'Los metadatos de publicación no son JSON válido.' });
+        return;
+      }
+
+      const title = typeof metadata.title === 'string' ? metadata.title.trim() : '';
+      const category = typeof metadata.category === 'string' ? metadata.category.trim() : '';
+      const version = typeof metadata.version === 'string' ? metadata.version.trim() : '';
+      const requestedExecutable = typeof metadata.executableName === 'string' ? metadata.executableName.trim() : '';
+      const description = typeof metadata.description === 'string' ? metadata.description.trim() : '';
+      const licenseNotice = typeof metadata.licenseNotice === 'string' ? metadata.licenseNotice.trim() : '';
+      const licenseConfirmed = metadata.licenseConfirmed === true;
+      const allowedCategories = new Set([
+        'minecraft', 'gta', 'carreras', 'shooters', 'accion', 'aventura',
+        'estrategia', 'emuladores', 'retro', 'android', 'otros',
+      ]);
+
+      if (
+        !title ||
+        title.length > 120 ||
+        /[\u0000-\u001f\u007f]/.test(title) ||
+        !allowedCategories.has(category) ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(version) ||
+        !isSafePackageRelativePath(requestedExecutable) ||
+        !/\.exe$/i.test(requestedExecutable) ||
+        description.length > 800 ||
+        licenseNotice.length < 8 ||
+        licenseNotice.length > 500 ||
+        !licenseConfirmed
+      ) {
+        res.status(400).json({
+          error: 'Revisa título, categoría, versión, ruta del EXE y declaración. Debes confirmar que tienes derechos para distribuir el paquete.',
+        });
+        return;
+      }
+
+      const declaredLength = Number(req.headers['content-length'] || 0);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_PACKAGE_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'El ZIP supera el límite actual de 4 GiB.' });
+        return;
+      }
+
+      const archiveHash = crypto.createHash('sha256');
+      const byteLimiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          receivedBytes += chunk.length;
+          if (receivedBytes > MAX_PACKAGE_UPLOAD_BYTES) {
+            failureStatus = 413;
+            callback(new Error('El ZIP supera el límite actual de 4 GiB.'));
+            return;
+          }
+          archiveHash.update(chunk);
+          callback(null, chunk);
+        },
+      });
+
+      try {
+        await pipeline(req, byteLimiter, fs.createWriteStream(uploadPath, { flags: 'wx' }));
+      } catch (error) {
+        if (failureStatus === 413) throw error;
+        throw new Error('La subida se interrumpió antes de terminar: ' + (error as Error).message);
+      }
+
+      if (!req.complete || receivedBytes === 0) {
+        throw new Error('La subida del ZIP está vacía o incompleta.');
+      }
+      if (declaredLength > 0 && receivedBytes !== declaredLength) {
+        throw new Error('El tamaño recibido no coincide con Content-Length.');
+      }
+
+      const packageSha256 = archiveHash.digest('hex');
+      const inspected = await inspectZipPackage(uploadPath);
+      const executable = inspected.files.find(
+        (file) => file.relativePath.toLowerCase() === requestedExecutable.toLowerCase()
+      );
+      if (!executable) {
+        throw new Error('El EXE indicado no existe dentro del ZIP. Escribe la ruta relativa exacta, por ejemplo bin/Game.exe.');
+      }
+
+      const baseSlug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 42);
+      const slug = (baseSlug || 'game') + '-' + crypto.randomBytes(4).toString('hex');
+      const gameId = 'game-' + slug;
+      const packageFilename = slug + '-' + version + '.zip';
+      publishedPath = path.join(getPackagesDir(), packageFilename);
+
+      const manifest = {
+        version,
+        manifestSha256: packageSha256,
+        packageFormat: 'zip',
+        packageKind: 'licensed',
+        chunkSizeBytes: 65536,
+        files: inspected.files,
+      };
+
+      await fs.promises.rename(uploadPath, publishedPath);
+      failureStatus = 500;
+      db.exec('BEGIN IMMEDIATE');
+      transactionStarted = true;
+      db.prepare(`
+        INSERT INTO games (
+          id, slug, title, category, category_label, description, cover_url, accent_color,
+          platforms_json, version, size_bytes, size_label, adapter_type, executable_name,
+          default_launch_args, min_requirements, rec_requirements, compatibility,
+          license_notice, is_featured, is_multiplayer_lan, supports_streaming, total_downloads,
+          manifest_json, package_filename
+        ) VALUES (?, ?, ?, ?, ?, ?, '', '#39FF14', '["windows"]', ?, ?, ?, 'generic-exe', ?, '', 'Windows 10/11', 'Windows 10/11', 'Windows 10/11 · pendiente de validar', ?, 0, 0, 0, 0, ?, ?)
+      `).run(
+        gameId,
+        slug,
+        title,
+        category,
+        category.charAt(0).toUpperCase() + category.slice(1),
+        description || 'Paquete aportado por administración para instalación local.',
+        version,
+        receivedBytes,
+        formatBytes(receivedBytes),
+        executable.relativePath,
+        'Declaración del administrador: ' + licenseNotice,
+        JSON.stringify(manifest),
+        packageFilename
+      );
+      recordAuditLog(
+        req.user!.username,
+        'LICENSED_PACKAGE_IMPORTED',
+        'Game',
+        gameId,
+        'Paquete ZIP importado y manifiesto generado. Hash SHA-256: ' + packageSha256
+      );
+      db.exec('COMMIT');
+      transactionStarted = false;
+      publishedPath = null;
+
+      broadcastWs('store:game-published', { gameId, title });
+      res.status(201).json({
+        gameId,
+        title,
+        version,
+        packageSha256,
+        packageSizeBytes: receivedBytes,
+        filesCount: inspected.files.length,
+        totalUnpackedBytes: inspected.totalUnpackedBytes,
+      });
+    } catch (error) {
+      if (transactionStarted) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // The connection may already have rolled back.
+        }
+      }
+      if (publishedPath) {
+        await fs.promises.rm(publishedPath, { force: true }).catch(() => undefined);
+      }
+      if (!res.headersSent) {
+        const message = error instanceof Error ? error.message : 'No se pudo importar el paquete.';
+        res.status(failureStatus).json({ error: message });
+      }
+    } finally {
+      await fs.promises.rm(uploadPath, { force: true }).catch(() => undefined);
+    }
+  }
+);
+
+app.post('/api/admin/games/demo', requireAuth, requireAdmin, (req: AuthenticatedRequest, res) => {
   const { title, category, categoryLabel, description, version, executableName, adapterType, licenseNotice } =
     req.body as Record<string, string>;
 
-  if (!title || !category || !executableName) {
+  if (!title?.trim() || !category?.trim() || !executableName?.trim()) {
     res.status(400).json({ error: 'Título, categoría y ejecutable son obligatorios.' });
     return;
   }
 
-  const slug = title
+  const baseSlug = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
-    .slice(0, 50);
-  const id = `game-${slug}-${crypto.randomBytes(2).toString('hex')}`;
-  const cleanVersion = (version || '1.0.0').trim();
-  const filename = `${slug}-${cleanVersion}.zycrak.bin`;
-  const packagePath = path.resolve(getPackagesDir(), filename);
+    .slice(0, 42);
+  const slug = `${baseSlug || 'game'}-${crypto.randomBytes(2).toString('hex')}`;
+  const id = `game-${slug}`;
+  const cleanVersion = (version || '1.0.0').trim().replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32);
 
-  if (!packagePath.startsWith(getPackagesDir() + path.sep)) {
-    res.status(400).json({ error: 'Nombre de paquete inválido.' });
+  let artifact: ReturnType<typeof createLocalPackageArtifact>;
+  try {
+    artifact = createLocalPackageArtifact(slug, title.trim(), cleanVersion, 256);
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
     return;
   }
 
-  const content = Buffer.from(
-    JSON.stringify({
-      platform: 'ZY GAMES CRAK',
-      title,
-      version: cleanVersion,
-      executableName,
-      addedBy: req.user!.username,
-    })
-  );
-  fs.writeFileSync(packagePath, content);
-  const sha256 = computeSha256(content);
   const manifest = {
     version: cleanVersion,
-    manifestSha256: sha256,
+    manifestSha256: artifact.sha256,
+    packageFormat: 'zip',
+    packageKind: 'demo-fixture',
     chunkSizeBytes: 65536,
-    files: [{ relativePath: filename, sizeBytes: content.length, sha256, chunks: 1 }],
+    files: artifact.files,
   };
 
   db.prepare(`
@@ -525,23 +754,23 @@ app.post('/api/admin/games', requireAuth, requireAdmin, (req: AuthenticatedReque
     ) VALUES (?, ?, ?, ?, ?, ?, '', '#39FF14', '["windows"]', ?, ?, ?, ?, ?, '--lan', 'Core i3 · 4 GB RAM', 'Core i5 · 8 GB RAM', 'Windows 10/11', ?, 0, 1, 1, 0, ?, ?)
   `).run(
     id,
-    `${slug}-${crypto.randomBytes(2).toString('hex')}`,
+    slug,
     title.trim(),
     category.trim(),
     (categoryLabel || category).trim(),
-    (description || 'Paquete local autorizado en ZY GAMES CRAK.').trim(),
+    (description || 'Paquete de demostración para validar el instalador local.').trim(),
     cleanVersion,
-    content.length,
-    formatBytes(content.length),
+    artifact.sizeBytes,
+    formatBytes(artifact.sizeBytes),
     adapterType || 'generic-exe',
     executableName.trim(),
-    (licenseNotice || 'Autorizado por administrador local para red LAN.').trim(),
+    (licenseNotice || 'Paquete de demostración; no contiene un juego ejecutable.').trim(),
     JSON.stringify(manifest),
-    filename
+    artifact.filename
   );
 
-  recordAuditLog(req.user!.username, 'GAME_PUBLISHED', 'Game', id, `Juego añadido a ZY CRAK STORE: ${title}`);
-  res.status(201).json({ id, title, sha256 });
+  recordAuditLog(req.user!.username, 'DEMO_PACKAGE_PUBLISHED', 'Game', id, `Paquete de demostración añadido: ${title}`);
+  res.status(201).json({ id, title, sha256: artifact.sha256, isDemoPackage: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -609,7 +838,14 @@ app.post('/api/downloads/start', requireAuth, (req: AuthenticatedRequest, res) =
     return;
   }
 
-  const manifest = JSON.parse(String(game.manifest_json));
+  const manifest = JSON.parse(String(game.manifest_json)) as {
+    manifestSha256?: string;
+    packageFormat?: string;
+  };
+  if (manifest.packageFormat !== 'zip' || !manifest.manifestSha256) {
+    res.status(409).json({ error: 'Este paquete todavía no tiene un formato de instalación ZIP compatible.' });
+    return;
+  }
   const id = crypto.randomUUID();
   const totalBytes = Number(game.size_bytes);
   const totalChunks = Math.max(1, Math.ceil(totalBytes / 65536));
@@ -653,8 +889,8 @@ app.post('/api/downloads/start', requireAuth, (req: AuthenticatedRequest, res) =
   });
 });
 
-// Transmisión real por bloques (HTTP Range) con control de velocidad y hash SHA-256
-app.get('/api/downloads/stream/:gameId', requireAuth, async (req: AuthenticatedRequest, res) => {
+// Transmisión HTTP Range desde disco. No carga el paquete completo en RAM por petición.
+app.get('/api/downloads/stream/:gameId', requireAuth, (req: AuthenticatedRequest, res) => {
   const game = db.prepare('SELECT * FROM games WHERE id = ?').get(req.params.gameId) as
     | Record<string, unknown>
     | undefined;
@@ -663,44 +899,114 @@ app.get('/api/downloads/stream/:gameId', requireAuth, async (req: AuthenticatedR
     return;
   }
 
-  const filename = String(game.package_filename);
-  const filePath = path.resolve(getPackagesDir(), filename);
-  if (!filePath.startsWith(getPackagesDir() + path.sep) || !fs.existsSync(filePath)) {
+  const packagesDir = path.resolve(getPackagesDir());
+  const candidatePath = path.resolve(packagesDir, String(game.package_filename));
+  if (!candidatePath.startsWith(packagesDir + path.sep) || !fs.existsSync(candidatePath)) {
     res.status(404).json({ error: 'Archivo binario no disponible en almacenamiento local.' });
     return;
   }
 
-  const speedLimitKbps = Math.max(0, Number(req.query.speedLimitKbps || 0));
-  const buffer = fs.readFileSync(filePath);
-  const expectedSha256 = computeSha256(buffer);
+  let filePath: string;
+  try {
+    filePath = fs.realpathSync(candidatePath);
+    const realPackagesDir = fs.realpathSync(packagesDir);
+    if (!filePath.startsWith(realPackagesDir + path.sep)) {
+      res.status(404).json({ error: 'Ruta de paquete fuera del almacenamiento permitido.' });
+      return;
+    }
+  } catch {
+    res.status(404).json({ error: 'Archivo binario no disponible en almacenamiento local.' });
+    return;
+  }
+
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) {
+    res.status(404).json({ error: 'El paquete solicitado no es un archivo regular.' });
+    return;
+  }
 
   const rangeHeader = req.headers.range;
   let start = 0;
-  let end = buffer.length - 1;
+  let end = stat.size - 1;
   if (rangeHeader) {
-    const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
-    if (match) {
-      start = Number(match[1]);
-      if (match[2]) end = Math.min(buffer.length - 1, Number(match[2]));
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match || (!match[1] && !match[2]) || stat.size === 0) {
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      res.status(416).end();
+      return;
     }
+
+    if (match[1]) {
+      start = Number(match[1]);
+      end = match[2] ? Number(match[2]) : stat.size - 1;
+    } else {
+      const suffixLength = Number(match[2]);
+      if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+        res.setHeader('Content-Range', `bytes */${stat.size}`);
+        res.status(416).end();
+        return;
+      }
+      start = Math.max(0, stat.size - suffixLength);
+    }
+
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) {
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      res.status(416).end();
+      return;
+    }
+
+    end = Math.min(end, stat.size - 1);
     res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${buffer.length}`);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
   } else {
     res.status(200);
   }
 
-  const slice = buffer.subarray(start, end + 1);
+  const contentLength = stat.size === 0 ? 0 : end - start + 1;
+  const speedLimitKbps = Math.max(0, Math.floor(Number(req.query.speedLimitKbps || 0)) || 0);
+  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string };
+
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Length', slice.length);
-  res.setHeader('X-ZY-CRAK-SHA256', expectedSha256);
-
-  const chunkSize = 65536;
-  const delayMs = calculateChunkDelayMs(chunkSize, speedLimitKbps);
-  if (delayMs > 0 && delayMs <= 400) {
-    await new Promise((r) => setTimeout(r, delayMs));
+  res.setHeader('Content-Length', contentLength);
+  if (manifest.manifestSha256) {
+    res.setHeader('X-ZY-CRAK-SHA256', manifest.manifestSha256);
   }
-  res.send(slice);
+
+  if (contentLength === 0) {
+    res.end();
+    return;
+  }
+
+  const fileStream = fs.createReadStream(filePath, {
+    start,
+    end,
+    highWaterMark: 65536,
+  });
+
+  fileStream.on('error', (error) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'No se pudo leer el paquete local.' });
+    } else {
+      res.destroy(error);
+    }
+  });
+
+  if (speedLimitKbps > 0) {
+    const throttle = new Transform({
+      transform(chunk: Buffer, _encoding: BufferEncoding, callback) {
+        const delayMs = calculateChunkDelayMs(chunk.length, speedLimitKbps);
+        if (delayMs > 0) {
+          setTimeout(() => callback(null, chunk), delayMs);
+        } else {
+          callback(null, chunk);
+        }
+      },
+    });
+    fileStream.pipe(throttle).pipe(res);
+  } else {
+    fileStream.pipe(res);
+  }
 });
 
 app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -721,48 +1027,83 @@ app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) =>
     actualSha256?: string;
   };
 
+  const allowedStatuses = new Set(['queued', 'downloading', 'paused', 'verifying', 'installing', 'completed', 'failed']);
   const nextStatus = status || String(download.status);
+  const totalBytes = Number(download.total_bytes);
+  const totalChunks = Number(download.total_chunks);
   const nextBytes = bytesDownloaded !== undefined ? Number(bytesDownloaded) : Number(download.bytes_downloaded);
   const nextChunks = chunksCompleted !== undefined ? Number(chunksCompleted) : Number(download.chunks_completed);
   const nextSpeed = speedLimitKbps !== undefined ? Number(speedLimitKbps) : Number(download.speed_limit_kbps);
   const nextPriority = priority !== undefined ? Number(priority) : Number(download.priority);
-  const nextActualHash = actualSha256 !== undefined ? actualSha256 : String(download.actual_sha256);
-  const verified =
-    nextActualHash.length === 64 &&
-    nextActualHash.toLowerCase() === String(download.expected_sha256).toLowerCase()
-      ? 1
-      : Number(download.verified_sha256);
+  const nextActualHash = actualSha256 !== undefined ? String(actualSha256) : String(download.actual_sha256);
 
+  if (!allowedStatuses.has(nextStatus)) {
+    res.status(400).json({ error: 'Estado de descarga inválido.' });
+    return;
+  }
+  if (!Number.isSafeInteger(nextBytes) || nextBytes < 0 || nextBytes > totalBytes) {
+    res.status(400).json({ error: 'El progreso de descarga está fuera de rango.' });
+    return;
+  }
+  if (!Number.isSafeInteger(nextChunks) || nextChunks < 0 || nextChunks > totalChunks) {
+    res.status(400).json({ error: 'El número de bloques completados está fuera de rango.' });
+    return;
+  }
+  if (!Number.isFinite(nextSpeed) || nextSpeed < 0 || nextSpeed > 102400) {
+    res.status(400).json({ error: 'El límite de velocidad no es válido.' });
+    return;
+  }
+  if (!Number.isInteger(nextPriority) || nextPriority < 1 || nextPriority > 10) {
+    res.status(400).json({ error: 'La prioridad debe estar entre 1 y 10.' });
+    return;
+  }
+
+  const clientHashMatchesExpected =
+    /^[a-f0-9]{64}$/i.test(nextActualHash) &&
+    nextActualHash.toLowerCase() === String(download.expected_sha256).toLowerCase();
+
+  if (nextStatus === 'completed' && (nextBytes !== totalBytes || !clientHashMatchesExpected)) {
+    res.status(400).json({ error: 'La descarga no ha comunicado el tamaño completo y un hash de cliente coincidente.' });
+    return;
+  }
+
+  // A hash supplied by a browser is client-reported, not server-verified.
+  // Keep verified_sha256 false until a native installer/server-side verification
+  // flow can independently verify the exact bytes written to the device.
+  const serverVerified = 0;
   const now = new Date().toISOString();
+
   db.prepare(`
     UPDATE downloads
     SET status = ?, bytes_downloaded = ?, chunks_completed = ?, speed_limit_kbps = ?, priority = ?,
         actual_sha256 = ?, verified_sha256 = ?, updated_at = ?
-    WHERE id = ?
-  `).run(nextStatus, nextBytes, nextChunks, nextSpeed, nextPriority, nextActualHash, verified, now, req.params.id);
+    WHERE id = ? AND user_id = ?
+  `).run(
+    nextStatus,
+    nextBytes,
+    nextChunks,
+    nextSpeed,
+    nextPriority,
+    nextActualHash,
+    serverVerified,
+    now,
+    req.params.id,
+    req.user!.sub
+  );
 
-  if (nextStatus === 'completed' && verified === 1) {
-    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(String(download.game_id)) as Record<string, unknown>;
-    const installPath = `C:\\ZyCrakGames\\${String(game.slug)}`;
-    db.prepare(`
-      INSERT INTO library_entries (user_id, game_id, installed, install_path, custom_args, play_time_minutes, last_played_at, is_favorite, installed_version, integrity_status)
-      VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
-      ON CONFLICT(user_id, game_id) DO UPDATE SET
-        installed = 1,
-        installed_version = excluded.installed_version,
-        integrity_status = 'verified'
-    `).run(req.user!.sub, String(download.game_id), installPath, String(game.default_launch_args), String(game.version));
-
+  if (nextStatus === 'completed') {
+    // Count the completed transfer, but do not create an installed library entry.
+    // The client currently downloads into browser memory and has no disk installer.
     db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(String(download.game_id));
-    db.prepare('INSERT OR IGNORE INTO user_achievements (user_id, achievement_id, unlocked_at) VALUES (?, ?, ?)').run(
-      req.user!.sub,
-      'ach-2',
-      now
-    );
-    db.prepare('UPDATE users SET xp = xp + 150 WHERE id = ?').run(req.user!.sub);
   }
 
-  res.json({ ok: true, verifiedSha256: Boolean(verified) });
+  res.json({
+    ok: true,
+    verifiedSha256: false,
+    clientHashMatchesExpected,
+    installed: false,
+    message: 'Transferencia completada. La instalación local requiere el cliente nativo y verificación en disco.',
+  });
 });
 
 app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -781,27 +1122,190 @@ app.post('/api/library/launch', requireAuth, (req: AuthenticatedRequest, res) =>
     return;
   }
 
-  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown>;
+  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown> | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Videojuego no encontrado.' });
+    return;
+  }
+  const gameManifest = JSON.parse(String(game.manifest_json)) as { packageKind?: string };
+  if (gameManifest.packageKind === 'demo-fixture') {
+    res.status(409).json({ error: 'Este paquete es una demo técnica y no incluye un videojuego ejecutable.' });
+    return;
+  }
+
   const sanitized = sanitizeLaunchConfiguration(String(entry.install_path), String(entry.custom_args));
-  const now = new Date().toISOString();
-
-  db.prepare(
-    'UPDATE library_entries SET play_time_minutes = play_time_minutes + 15, last_played_at = ? WHERE user_id = ? AND game_id = ?'
-  ).run(now, req.user!.sub, gameId);
-
-  db.prepare("UPDATE users SET status = 'in-game' WHERE id = ?").run(req.user!.sub);
-  recordAuditLog(req.user!.username, 'GAME_LAUNCHED', 'Game', gameId, `Ejecutado con adaptador ${game.adapter_type}`);
+  recordAuditLog(req.user!.username, 'GAME_LAUNCH_PREPARED', 'Game', gameId, `Preparado con adaptador ${game.adapter_type}`);
 
   res.json({
-    launched: true,
+    launched: false,
+    prepared: true,
     adapterType: String(game.adapter_type),
     executable: String(game.executable_name),
     installPath: sanitized.safeInstallPath,
+    installedVersion: String(entry.installed_version),
+    expectedSha256: String((JSON.parse(String(game.manifest_json)) as { manifestSha256?: string }).manifestSha256 || ''),
     args: sanitized.safeArgs,
-    commandPreview: `"${sanitized.safeInstallPath}\\${String(game.executable_name)}" ${sanitized.safeArgs.join(' ')}`.trim(),
+    commandPreview: `"${sanitized.safeInstallPath}\\\\${String(game.executable_name)}" ${sanitized.safeArgs.join(' ')}`.trim(),
   });
 });
 
+
+app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { downloadId, gameId, version, actualSha256, installPath } = req.body as {
+    downloadId?: string;
+    gameId?: string;
+    version?: string;
+    actualSha256?: string;
+    installPath?: string;
+  };
+
+  if (!downloadId || !gameId || !version || !actualSha256 || !installPath) {
+    res.status(400).json({ error: 'Faltan datos de confirmación de instalación.' });
+    return;
+  }
+
+  const download = db.prepare(
+    'SELECT * FROM downloads WHERE id = ? AND user_id = ? AND game_id = ?'
+  ).get(downloadId, req.user!.sub, gameId) as Record<string, unknown> | undefined;
+  if (!download || !['downloading', 'completed'].includes(String(download.status))) {
+    res.status(409).json({ error: 'La transferencia no está en un estado válido para confirmar la instalación.' });
+    return;
+  }
+
+  const game = db.prepare('SELECT * FROM games WHERE id = ?').get(gameId) as Record<string, unknown> | undefined;
+  if (!game || String(game.version) !== version || String(download.version) !== version) {
+    res.status(409).json({ error: 'La versión del paquete no coincide con el catálogo.' });
+    return;
+  }
+
+  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string; packageFormat?: string; packageKind?: string };
+  const submittedHash = actualSha256.trim().toLowerCase();
+  if (
+    manifest.packageFormat !== 'zip' ||
+    !manifest.manifestSha256 ||
+    submittedHash !== String(manifest.manifestSha256).toLowerCase() ||
+    submittedHash !== String(download.expected_sha256).toLowerCase()
+  ) {
+    res.status(422).json({ error: 'La huella del paquete instalado no coincide con el manifiesto del servidor.' });
+    return;
+  }
+
+  let sanitizedPath: string;
+  try {
+    sanitizedPath = sanitizeLaunchConfiguration(installPath, '').safeInstallPath;
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+    return;
+  }
+  const installedFolder = sanitizedPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase();
+  if (installedFolder !== String(game.slug).toLowerCase()) {
+    res.status(400).json({ error: 'La carpeta de instalación debe terminar con el identificador del videojuego.' });
+    return;
+  }
+
+  const totalBytes = Number(download.total_bytes);
+  const totalChunks = Number(download.total_chunks);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !Number.isSafeInteger(totalChunks) || totalChunks <= 0) {
+    res.status(409).json({ error: 'La tarea de descarga no contiene tamaños de paquete válidos.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const wasCompleted = String(download.status) === 'completed';
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare(`
+      UPDATE downloads
+      SET status = 'completed', bytes_downloaded = ?, chunks_completed = ?,
+          actual_sha256 = ?, verified_sha256 = 0, updated_at = ?
+      WHERE id = ? AND user_id = ?
+    `).run(totalBytes, totalChunks, submittedHash, now, downloadId, req.user!.sub);
+
+    db.prepare(`
+      INSERT INTO library_entries (
+        user_id, game_id, installed, install_path, custom_args, play_time_minutes,
+        last_played_at, is_favorite, installed_version, integrity_status
+      ) VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
+      ON CONFLICT(user_id, game_id) DO UPDATE SET
+        installed = 1,
+        install_path = excluded.install_path,
+        installed_version = excluded.installed_version,
+        integrity_status = 'verified'
+    `).run(
+      req.user!.sub,
+      gameId,
+      sanitizedPath,
+      String(game.default_launch_args),
+      version
+    );
+
+    if (!wasCompleted) {
+      db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(gameId);
+    }
+
+    recordAuditLog(req.user!.username, 'GAME_INSTALLED', 'Game', gameId, `Instalación local confirmada en ${sanitizedPath}`);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Preserve the original transaction failure.
+    }
+    res.status(500).json({ error: `No se pudo sincronizar la instalación: ${(error as Error).message}` });
+    return;
+  }
+
+  res.status(201).json({
+    installed: true,
+    installPath: sanitizedPath,
+    version,
+    integrityStatus: 'verified',
+    demoPackage: manifest.packageKind === 'demo-fixture',
+  });
+});
+
+app.post('/api/library/launch-confirm', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { gameId, processId } = req.body as { gameId?: string; processId?: number };
+  if (!gameId || !Number.isSafeInteger(processId) || Number(processId) <= 0) {
+    res.status(400).json({ error: 'Juego o identificador de proceso inválido.' });
+    return;
+  }
+
+  const entry = db.prepare(
+    'SELECT installed FROM library_entries WHERE user_id = ? AND game_id = ?'
+  ).get(req.user!.sub, gameId) as { installed: number } | undefined;
+  if (!entry || Number(entry.installed) !== 1) {
+    res.status(409).json({ error: 'El videojuego no está instalado en la biblioteca.' });
+    return;
+  }
+
+  const game = db.prepare('SELECT manifest_json FROM games WHERE id = ?').get(gameId) as
+    | { manifest_json: string }
+    | undefined;
+  if (!game) {
+    res.status(404).json({ error: 'Videojuego no encontrado.' });
+    return;
+  }
+  const manifest = JSON.parse(game.manifest_json) as { packageKind?: string };
+  if (manifest.packageKind === 'demo-fixture') {
+    res.status(409).json({ error: 'Los paquetes de demostración no contienen un ejecutable.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(
+    'UPDATE library_entries SET last_played_at = ? WHERE user_id = ? AND game_id = ?'
+  ).run(now, req.user!.sub, gameId);
+  db.prepare("UPDATE users SET status = 'in-game' WHERE id = ?").run(req.user!.sub);
+  recordAuditLog(
+    req.user!.username,
+    'GAME_LAUNCH_CONFIRMED',
+    'Game',
+    gameId,
+    `El launcher local informó el inicio del proceso ${processId}.`
+  );
+  res.json({ launched: true, processId: Number(processId), startedAt: now });
+});
 app.patch('/api/library/config', requireAuth, (req: AuthenticatedRequest, res) => {
   const { gameId, installPath, customArgs } = req.body as {
     gameId?: string;
@@ -1313,10 +1817,19 @@ app.get('/api/achievements', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.get('/api/chat/messages', (req, res) => {
+  const channelType = typeof req.query.channelType === 'string' ? req.query.channelType : 'global';
   const channelId = typeof req.query.channelId === 'string' ? req.query.channelId : 'lan-general';
+
+  // Only the public lobby is implemented. Direct, clan and room channels must
+  // remain unavailable until per-channel authentication and membership checks exist.
+  if (channelType !== 'global' || channelId !== 'lan-general') {
+    res.status(403).json({ error: 'Este canal no está habilitado. Solo está disponible el chat público LAN.' });
+    return;
+  }
+
   const rows = db
-    .prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC LIMIT 80')
-    .all(channelId) as Array<Record<string, unknown>>;
+    .prepare("SELECT * FROM messages WHERE channel_type = 'global' AND channel_id = 'lan-general' ORDER BY created_at ASC LIMIT 80")
+    .all() as Array<Record<string, unknown>>;
 
   res.json(
     rows.map((r) => ({
@@ -1343,12 +1856,19 @@ app.post('/api/chat/messages', requireAuth, rateLimit(40, 60_000), (req: Authent
     return;
   }
 
+  const resolvedChannelType = channelType || 'global';
+  const resolvedChannelId = channelId || 'lan-general';
+  if (resolvedChannelType !== 'global' || resolvedChannelId !== 'lan-general') {
+    res.status(403).json({ error: 'Solo está habilitado el canal público LAN hasta implementar permisos por canal.' });
+    return;
+  }
+
   const msg = {
     id: crypto.randomUUID(),
     senderUsername: req.user!.username,
     senderRole: req.user!.role,
-    channelType: channelType || 'global',
-    channelId: channelId || 'lan-general',
+    channelType: 'global',
+    channelId: 'lan-general',
     content: cleanContent,
     createdAt: new Date().toISOString(),
   };

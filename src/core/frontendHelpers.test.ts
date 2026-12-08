@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   countUnreadNotifications,
+  formatBytes,
   filterCatalogGames,
   markAllNotificationsRead,
   validateLanServerUrl,
@@ -104,4 +105,13 @@ test('validateLanServerUrl normalizes valid URLs and rejects invalid ones', () =
 
   const bad = validateLanServerUrl('ftp://192.168.1.10');
   assert.equal(bad.valid, false);
+});
+
+test('formatBytes handles empty, invalid, and common byte sizes', () => {
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(-1), '0 B');
+  assert.equal(formatBytes(Number.NaN), '0 B');
+  assert.equal(formatBytes(1024), '1.0 KB');
+  assert.equal(formatBytes(1024 * 1024), '1.0 MB');
+  assert.equal(formatBytes(1536), '1.5 KB');
 });

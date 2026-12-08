@@ -100,7 +100,7 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
 }
 
 export function isEnvAdminPasscodeConfigured(): boolean {
-  return Boolean(process.env.ZY_CRAK_ADMIN_PASSCODE && process.env.ZY_CRAK_ADMIN_PASSCODE.trim().length > 0);
+  return (process.env.ZY_CRAK_ADMIN_PASSCODE?.trim().length ?? 0) >= 16;
 }
 
 export function verifyEnvAdminPasscode(passcode: string): boolean {

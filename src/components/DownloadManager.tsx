@@ -1,6 +1,6 @@
-import { Info, Pause, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Info, ShieldCheck } from 'lucide-react';
 import type { DownloadTask } from '../core/types';
-import { formatBytes } from '../core/platformLogic';
+import { formatBytes } from '../core/frontendHelpers';
 
 interface DownloadManagerProps {
   downloads: DownloadTask[];
@@ -15,8 +15,6 @@ export function DownloadManager({
   downloads,
   isAuthenticated,
   onRequireAuth,
-  onPauseResume,
-  onUpdateSpeedLimit,
   onOpenStore,
 }: DownloadManagerProps) {
   return (
@@ -25,7 +23,7 @@ export function DownloadManager({
         <div>
           <h1 className="font-display text-3xl font-extrabold text-white">CRAK DOWNLOADS</h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Gestor de descargas locales HTTP Range con verificación SHA-256 contra ZY CRAK SERVER.
+            Instalador nativo Windows: descarga en disco, verificación SHA-256 y extracción segura del ZIP.
           </p>
         </div>
         <button
@@ -44,8 +42,8 @@ export function DownloadManager({
           <p className="font-semibold text-white">Estado del canal de descarga e instalación</p>
           <p className="mt-1 text-[#94A3B8]">
             {isAuthenticated
-              ? 'Transferencia real por bloques activa contra ZY CRAK SERVER (verificación SHA-256 en memoria). La escritura directa en disco Windows y ejecución de .exe nativo opera al empaquetar con ZY CRAK LAUNCHER (Tauri 2).'
-              : 'Estás en modo vista previa sin sesión iniciada. Inicia sesión en CRAK LOGIN para ejecutar descargas reales por bloques desde el servidor local.'}
+              ? 'ZY CRAK LAUNCHER transmite el paquete a disco, verifica el SHA-256 del ZIP y de cada archivo extraído, y solo después registra la instalación en la biblioteca.'
+              : 'Inicia sesión y abre esta plataforma desde ZY CRAK LAUNCHER en Windows para instalar paquetes en el disco local.'}
           </p>
         </div>
       </div>
@@ -54,7 +52,7 @@ export function DownloadManager({
         <div className="rounded-xl border border-white/10 bg-[#101419] p-10 text-center">
           <p className="font-display text-2xl font-bold text-white">Inicia sesión para gestionar descargas</p>
           <p className="mt-2 text-sm text-[#94A3B8]">
-            Cada transferencia se autentica con JWT y registra su hash SHA-256 en la base local.
+            La instalación nativa requiere una sesión local y conexión al servidor LAN configurado.
           </p>
           <button
             type="button"
@@ -68,7 +66,7 @@ export function DownloadManager({
         <div className="rounded-xl border border-white/10 bg-[#101419] p-10 text-center">
           <p className="font-display text-2xl font-bold text-white">Cola de descargas vacía</p>
           <p className="mt-2 text-sm text-[#94A3B8]">
-            Selecciona "Instalar" o "Descargar" en cualquier videojuego de la tienda para comenzar.
+            Selecciona "Instalar" en la tienda desde ZY CRAK LAUNCHER para comenzar.
           </p>
           <button
             type="button"
@@ -97,56 +95,24 @@ export function DownloadManager({
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label={`Límite de velocidad para ${task.gameTitle}`}
-                      value={task.speedLimitKbps}
-                      onChange={(e) => onUpdateSpeedLimit(task.id, Number(e.target.value))}
-                      className="rounded-lg border border-white/15 bg-[#07090B] px-2.5 py-1.5 font-mono-tabular text-xs text-white"
-                    >
-                      <option value={0}>Máxima LAN</option>
-                      <option value={2048}>2 MB/s</option>
-                      <option value={512}>512 KB/s</option>
-                      <option value={128}>128 KB/s</option>
-                    </select>
-
-                    {task.status !== 'completed' && (
-                      <button
-                        type="button"
-                        onClick={() => onPauseResume(task)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#07090B] px-3 py-1.5 text-xs font-semibold text-white hover:border-[#39FF14]"
-                      >
-                        {task.status === 'paused' ? (
-                          <>
-                            <RotateCcw className="h-3.5 w-3.5 text-[#39FF14]" />
-                            <span>Reanudar</span>
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="h-3.5 w-3.5 text-amber-400" />
-                            <span>Pausar</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-
-                    <span
-                      className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-semibold ${
-                        task.verifiedSha256 ? 'text-[#39FF14]' : 'text-[#CBD5E1]'
-                      }`}
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                      <span>
-                        {task.status === 'completed'
-                          ? task.verifiedSha256
-                            ? 'SHA-256 Verificado'
-                            : 'Completado'
-                          : task.status === 'paused'
-                          ? 'Pausado'
-                          : 'Descargando'}
-                      </span>
+                  <span
+                    className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-semibold ${
+                      task.status === 'completed' ? 'text-[#39FF14]' : task.status === 'failed' ? 'text-red-300' : 'text-[#CBD5E1]'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>
+                      {task.status === 'completed'
+                        ? 'Instalación finalizada'
+                        : task.status === 'installing'
+                          ? 'Extrayendo archivos'
+                          : task.status === 'verifying'
+                            ? 'Verificando SHA-256'
+                            : task.status === 'failed'
+                              ? 'Instalación fallida'
+                              : 'Descargando'}
                     </span>
-                  </div>
+                  </span>
                 </div>
 
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[#07090B]">

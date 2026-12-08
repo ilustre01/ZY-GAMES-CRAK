@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { computeSha256 } from '../src/core/platformLogic';
+import { zipSync, strToU8 } from 'fflate';
+import { computeSha256, formatBytes } from '../src/core/platformLogic';
 
 const DATA_DIR = path.resolve(process.cwd(), process.env.ZY_CRAK_DATA_DIR || './zy-crak-data');
 const PACKAGES_DIR = path.resolve(DATA_DIR, 'packages');
@@ -240,40 +241,140 @@ export function initializeDatabase(): void {
   `);
 
   seedInitialData();
+  migrateLegacyPlaceholderPackages();
 }
 
-function createLocalPackageArtifact(slug: string, title: string, version: string, payloadRepeatKb: number): {
+export interface LocalPackageArtifact {
   filename: string;
   sha256: string;
   sizeBytes: number;
-} {
-  const filename = `${slug}-${version}.zycrak.bin`;
-  const filePath = path.join(PACKAGES_DIR, filename);
-  if (!fs.existsSync(filePath)) {
-    const header = Buffer.from(
-      JSON.stringify({
-        platform: 'ZY GAMES CRAK',
-        package: slug,
-        title,
-        version,
-        generatedAt: '2026-12-07T00:00:00Z',
-        format: 'ZY-CRAK-CHUNKED-BUNDLE-v1',
-      }) + '\n'
-    );
-    const bodyChunk = crypto.createHash('sha256').update(`${slug}:${version}`).digest();
-    const repeatCount = Math.max(1, Math.floor((payloadRepeatKb * 1024) / bodyChunk.length));
-    const buffers = [header];
-    for (let i = 0; i < repeatCount; i++) {
-      buffers.push(bodyChunk);
-    }
-    fs.writeFileSync(filePath, Buffer.concat(buffers));
+  files: Array<{ relativePath: string; sizeBytes: number; sha256: string; chunks: number }>;
+}
+
+export function createLocalPackageArtifact(
+  slug: string,
+  title: string,
+  version: string,
+  payloadRepeatKb: number
+): LocalPackageArtifact {
+  const safeSlug = slug.toLowerCase();
+  const safeVersion = version.trim().replace(/[^a-zA-Z0-9._-]/g, '-');
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(safeSlug) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/.test(safeVersion)) {
+    throw new Error('Identificador de paquete inválido.');
   }
-  const content = fs.readFileSync(filePath);
+
+  const filename = `${safeSlug}-${safeVersion}.zip`;
+  const filePath = path.join(PACKAGES_DIR, filename);
+  const readme = strToU8([
+    'ZY GAMES CRAK — PAQUETE DE DEMOSTRACIÓN',
+    '',
+    `Título: ${title}`,
+    `Identificador: ${safeSlug}`,
+    `Versión: ${safeVersion}`,
+    '',
+    'Este archivo es una muestra técnica para validar el instalador ZY CRAK.',
+    'No contiene un videojuego, instalador comercial ni ejecutable.',
+    'No es posible jugar este paquete.',
+    '',
+    'Para publicar un juego real, el administrador debe aportar un ZIP autorizado',
+    'con su ejecutable, recursos y manifiesto SHA-256 correspondiente.',
+    '',
+  ].join('\n'));
+  const payloadBytes = Math.max(64, Math.min(4096, Math.floor(payloadRepeatKb))) * 1024;
+  const seed = crypto.createHash('sha256').update(`${safeSlug}:${safeVersion}:demo-fixture`).digest();
+  const fixture = Buffer.allocUnsafe(payloadBytes);
+  for (let i = 0; i < fixture.length; i += 1) {
+    fixture[i] = seed[i % seed.length] ^ (i & 0xff);
+  }
+
+  const readmeBuffer = Buffer.from(readme);
+  const files = [
+    {
+      relativePath: 'README_ZY_CRAK_DEMO.txt',
+      sizeBytes: readmeBuffer.length,
+      sha256: computeSha256(readmeBuffer),
+      chunks: Math.max(1, Math.ceil(readmeBuffer.length / 65536)),
+    },
+    {
+      relativePath: 'fixture-data.bin',
+      sizeBytes: fixture.length,
+      sha256: computeSha256(fixture),
+      chunks: Math.max(1, Math.ceil(fixture.length / 65536)),
+    },
+  ];
+
+  if (!fs.existsSync(filePath)) {
+    const archive = Buffer.from(
+      zipSync(
+        {
+          'README_ZY_CRAK_DEMO.txt': readmeBuffer,
+          'fixture-data.bin': fixture,
+        },
+        { level: 0 }
+      )
+    );
+    fs.writeFileSync(filePath, archive, { flag: 'wx' });
+  }
+
+  const archiveBytes = fs.readFileSync(filePath);
   return {
     filename,
-    sha256: computeSha256(content),
-    sizeBytes: content.length,
+    sha256: computeSha256(archiveBytes),
+    sizeBytes: archiveBytes.length,
+    files,
   };
+}
+
+function migrateLegacyPlaceholderPackages(): void {
+  const rows = db
+    .prepare('SELECT id, slug, title, version, size_bytes, package_filename, manifest_json FROM games')
+    .all() as Array<Record<string, unknown>>;
+
+  for (const row of rows) {
+    let manifest: Record<string, unknown> = {};
+    try {
+      manifest = JSON.parse(String(row.manifest_json)) as Record<string, unknown>;
+    } catch {
+      manifest = {};
+    }
+
+    const packageFilename = String(row.package_filename);
+    if (manifest.packageFormat === 'zip' && manifest.packageKind === 'demo-fixture' && packageFilename.endsWith('.zip')) {
+      continue;
+    }
+
+    // Older repository versions generated synthetic .bin files. Migrate those
+    // records to an explicit ZIP demo fixture; never interpret them as game files.
+    if (!packageFilename.endsWith('.zycrak.bin') && manifest.packageFormat === 'zip') {
+      continue;
+    }
+
+    const payloadKb = Math.max(64, Math.min(4096, Math.ceil(Number(row.size_bytes || 65536) / 1024)));
+    const artifact = createLocalPackageArtifact(
+      String(row.slug),
+      String(row.title),
+      String(row.version),
+      payloadKb
+    );
+    const nextManifest = {
+      version: String(row.version),
+      manifestSha256: artifact.sha256,
+      packageFormat: 'zip',
+      packageKind: 'demo-fixture',
+      chunkSizeBytes: 65536,
+      files: artifact.files,
+    };
+
+    db.prepare(
+      'UPDATE games SET package_filename = ?, size_bytes = ?, size_label = ?, manifest_json = ? WHERE id = ?'
+    ).run(
+      artifact.filename,
+      artifact.sizeBytes,
+      formatBytes(artifact.sizeBytes),
+      JSON.stringify(nextManifest),
+      String(row.id)
+    );
+  }
 }
 
 function seedInitialData(): void {
@@ -297,7 +398,7 @@ function seedInitialData(): void {
         category: 'minecraft',
         categoryLabel: 'Minecraft',
         description: 'Edición optimizada para servidor dedicado PaperMC y clientes LAN con packs de rendimiento, soporte TCP/UDP local y verificación oficial de cuenta/licencia.',
-        coverUrl: '/src/assets/images/cover_voxel_realms_1796707084071.jpg',
+        coverUrl: '/assets/images/cover_voxel_realms_1796707084071.jpg',
         accentColor: '#39FF14',
         platforms: ['windows', 'linux', 'android'],
         version: '1.21.4-lan.2',
@@ -322,7 +423,7 @@ function seedInitialData(): void {
         category: 'shooters',
         categoryLabel: 'Shooters',
         description: 'Shooter táctico 5v5 de baja latencia optimizado para torneos en red local a 128 ticks con soporte dedicado para ZY CRAK ARENA y verificación de partidas.',
-        coverUrl: '/src/assets/images/cover_tactical_strike_1796707083650.jpg',
+        coverUrl: '/assets/images/cover_tactical_strike_1796707083650.jpg',
         accentColor: '#39FF14',
         platforms: ['windows'],
         version: '2.4.1',
@@ -347,7 +448,7 @@ function seedInitialData(): void {
         category: 'carreras',
         categoryLabel: 'Carreras',
         description: 'Simulador arcade de derrape y circuito nocturno con soporte para hasta 16 pilotos en red LAN local, telemetría en tiempo real y compatibilidad total con mandos.',
-        coverUrl: '/src/assets/images/cover_neon_drift_1796707084593.jpg',
+        coverUrl: '/assets/images/cover_neon_drift_1796707084593.jpg',
         accentColor: '#22C55E',
         platforms: ['windows', 'android'],
         version: '3.1.0',
@@ -372,7 +473,7 @@ function seedInitialData(): void {
         category: 'gta',
         categoryLabel: 'GTA',
         description: 'Adaptador legítimo y puente de servidor dedicado LAN para OpenMP y entornos FiveM locales privados, preservando licencias oficiales instaladas en cada equipo.',
-        coverUrl: '/src/assets/images/cover_san_andreas_lan_1796707083977.jpg',
+        coverUrl: '/assets/images/cover_san_andreas_lan_1796707083977.jpg',
         accentColor: '#39FF14',
         platforms: ['windows'],
         version: '1.6.0-omp',
@@ -582,15 +683,10 @@ function seedInitialData(): void {
       const manifest = {
         version: g.version,
         manifestSha256: artifact.sha256,
+        packageFormat: 'zip',
+        packageKind: 'demo-fixture',
         chunkSizeBytes: 65536,
-        files: [
-          {
-            relativePath: artifact.filename,
-            sizeBytes: artifact.sizeBytes,
-            sha256: artifact.sha256,
-            chunks: Math.max(1, Math.ceil(artifact.sizeBytes / 65536)),
-          },
-        ],
+        files: artifact.files,
       };
 
       insertGame.run(
@@ -605,7 +701,7 @@ function seedInitialData(): void {
         JSON.stringify(g.platforms),
         g.version,
         artifact.sizeBytes,
-        g.displaySizeLabel,
+        formatBytes(artifact.sizeBytes),
         g.adapterType,
         g.executableName,
         g.defaultLaunchArgs,

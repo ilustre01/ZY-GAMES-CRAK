@@ -69,7 +69,8 @@ export function GameCard({
 
         <button
           type="button"
-          onClick={() => (isInstalled ? onLaunch(game.id) : onDownload(game))}
+          onClick={() => (isInstalled ? (game.isDemoPackage ? undefined : onLaunch(game.id)) : onDownload(game))}
+          disabled={isInstalled && Boolean(game.isDemoPackage)}
           className={`mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-bold transition-colors ${
             isInstalled
               ? 'border-[#39FF14] bg-[#39FF14] text-[#07090B] hover:bg-[#5BFF3B]'
@@ -79,12 +80,12 @@ export function GameCard({
           {isInstalled ? (
             <>
               <Play className="h-3 w-3 fill-current" />
-              <span>Jugar</span>
+              <span>{game.isDemoPackage ? 'Demo instalada' : 'Jugar'}</span>
             </>
           ) : (
             <>
               <Download className="h-3 w-3" />
-              <span>Instalar</span>
+              <span>{game.isDemoPackage ? 'Instalar demo' : 'Instalar'}</span>
             </>
           )}
         </button>

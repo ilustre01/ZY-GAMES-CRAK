@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { markAllNotificationsRead, type NotificationItem } from './core/frontendHelpers';
 import type {
   AchievementRecord,
+  GameImportMetadata,
+  GameImportResult,
   AuditLogEntry,
   ChatMessage,
   ClanRecord,
@@ -15,7 +17,8 @@ import type {
   TournamentRecord,
   UserProfile,
 } from './core/types';
-import { apiRequest, sha256Buffer } from './utils/api';
+import { apiRequest, apiUploadFile } from './utils/api';
+import { installGameWithTauri, isNativeLauncher, launchGameWithTauri } from './utils/tauriInstaller';
 import { AdminView } from './components/AdminView';
 import { ArenaView } from './components/ArenaView';
 import { CrakIntro } from './components/CrakIntro';
@@ -44,10 +47,51 @@ export default function App() {
   const [adminClaimed, setAdminClaimed] = useState(true);
   const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
 
-  const [lanServerUrl, setLanServerUrl] = useState(
-    typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:3000'
-  );
-  const [installRootDir, setInstallRootDir] = useState('C:\\ZyCrakGames');
+  const [lanServerUrl, setLanServerUrl] = useState(() => {
+    const fallback = typeof window !== 'undefined'
+      && (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+      && window.location.hostname.toLowerCase() !== 'tauri.localhost'
+      && !window.location.hostname.toLowerCase().endsWith('.tauri.localhost')
+        ? window.location.origin
+        : 'http://127.0.0.1:3000';
+    try {
+      const saved = window.localStorage.getItem('zy-crak-server-url')?.trim();
+      const initial = saved || fallback;
+      window.localStorage.setItem('zy-crak-server-url', initial);
+      return initial;
+    } catch {
+      return fallback;
+    }
+  });
+  const [installRootDir, setInstallRootDir] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('zy-crak-install-root')?.trim();
+      const initial = saved || 'C:\\ZyCrakGames';
+      window.localStorage.setItem('zy-crak-install-root', initial);
+      return initial;
+    } catch {
+      return 'C:\\ZyCrakGames';
+    }
+  });
+
+  function updateLanServerUrl(value: string) {
+    setLanServerUrl(value);
+    try {
+      window.localStorage.setItem('zy-crak-server-url', value);
+    } catch {
+      // The session can still use this URL if storage is unavailable.
+    }
+  }
+
+  function updateInstallRootDir(value: string) {
+    setInstallRootDir(value);
+    try {
+      window.localStorage.setItem('zy-crak-install-root', value);
+    } catch {
+      // The setting remains active for this application session.
+    }
+  }
+
   const [searchQuery, setSearchQuery] = useState('');
 
   const [games, setGames] = useState<GameRecord[]>([]);
@@ -93,8 +137,6 @@ export default function App() {
       createdAt: new Date().toISOString(),
     },
   ]);
-
-  const pausedDownloadsRef = useRef<Set<string>>(new Set());
 
   function pushNotification(
     title: string,
@@ -200,11 +242,19 @@ export default function App() {
 
   useEffect(() => {
     loadPublicData();
-  }, [loadPublicData]);
+  }, [loadPublicData, lanServerUrl]);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    let serverOrigin: string;
+    try {
+      const parsed = new URL(lanServerUrl);
+      const protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      serverOrigin = `${protocol}//${parsed.host}`;
+    } catch {
+      setBannerError('La dirección del servidor LAN no es válida para WebSocket.');
+      return;
+    }
+    const wsUrl = `${serverOrigin}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     const ws = new WebSocket(wsUrl);
 
     ws.onmessage = (event) => {
@@ -234,96 +284,127 @@ export default function App() {
     };
 
     return () => ws.close();
-  }, [token]);
+  }, [token, lanServerUrl]);
 
-  async function executeChunkedDownload(task: DownloadTask, authToken: string) {
-    const chunkSize = 65536;
-    let offset = task.bytesDownloaded;
-    const chunks: Uint8Array[] = [];
+  async function executeNativeInstall(task: DownloadTask, game: GameRecord, authToken: string) {
+    try {
+      const result = await installGameWithTauri(
+        {
+          serverBaseUrl: lanServerUrl,
+          authToken,
+          gameId: game.id,
+          gameSlug: game.slug,
+          version: game.version,
+          expectedSha256: game.manifest.manifestSha256,
+          expectedSizeBytes: game.sizeBytes,
+          installRoot: installRootDir,
+          files: game.manifest.files,
+          executableName: game.executableName,
+          demoPackage: Boolean(game.isDemoPackage),
+        },
+        (progress) => {
+          const status: DownloadTask['status'] =
+            progress.status === 'verifying'
+              ? 'verifying'
+              : progress.status === 'installing'
+                ? 'installing'
+                : progress.status === 'completed'
+                  ? 'installing'
+                  : 'downloading';
+          setDownloads((prev) =>
+            prev.map((item) =>
+              item.id === task.id
+                ? {
+                    ...item,
+                    status,
+                    bytesDownloaded: progress.bytesDownloaded,
+                    totalBytes: progress.totalBytes,
+                    chunksCompleted: Math.ceil(progress.bytesDownloaded / 65536),
+                  }
+                : item
+            )
+          );
+        }
+      );
 
-    if (offset > 0 && offset < task.totalBytes) {
-      const priorRes = await fetch(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`, {
-        headers: { Authorization: `Bearer ${authToken}`, Range: `bytes=0-${offset - 1}` },
-      });
-      if (priorRes.ok) chunks.push(new Uint8Array(await priorRes.arrayBuffer()));
-    }
 
-    while (offset < task.totalBytes) {
-      if (pausedDownloadsRef.current.has(task.id)) return;
-      const end = Math.min(task.totalBytes - 1, offset + chunkSize - 1);
-      const res = await fetch(`/api/downloads/stream/${task.gameId}?speedLimitKbps=${task.speedLimitKbps}`, {
-        headers: { Authorization: `Bearer ${authToken}`, Range: `bytes=${offset}-${end}` },
-      });
-      if (!res.ok) throw new Error('Error al transferir bloque desde ZY CRAK SERVER.');
-
-      const buf = new Uint8Array(await res.arrayBuffer());
-      chunks.push(buf);
-      offset += buf.byteLength;
-      const chunksCompleted = Math.ceil(offset / chunkSize);
+      try {
+        await apiRequest('/api/library/install-confirm', {
+          method: 'POST',
+          token: authToken,
+          body: {
+            downloadId: task.id,
+            gameId: game.id,
+            version: game.version,
+            actualSha256: result.actualSha256,
+            installPath: result.installPath,
+          },
+        });
+      } catch (error) {
+        setDownloads((prev) =>
+          prev.map((item) =>
+            item.id === task.id
+              ? {
+                  ...item,
+                  status: 'completed',
+                  bytesDownloaded: result.bytesDownloaded,
+                  chunksCompleted: task.totalChunks,
+                  actualSha256: result.actualSha256,
+                }
+              : item
+          )
+        );
+        setBannerError(
+          `El paquete quedó instalado y verificado en ${result.installPath}, pero no se pudo sincronizar la biblioteca con el servidor: ${(error as Error).message}`
+        );
+        return;
+      }
 
       setDownloads((prev) =>
-        prev.map((d) =>
-          d.id === task.id ? { ...d, bytesDownloaded: offset, chunksCompleted, status: 'downloading' } : d
+        prev.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                status: 'completed',
+                bytesDownloaded: result.bytesDownloaded,
+                chunksCompleted: task.totalChunks,
+                actualSha256: result.actualSha256,
+              }
+            : item
         )
       );
 
+      pushNotification(
+        game.isDemoPackage ? 'Paquete de demostración instalado' : 'Instalación verificada',
+        game.isDemoPackage
+          ? `${game.title} se instaló como demo técnica. No contiene un juego ejecutable.`
+          : `${game.title} quedó instalado en ${result.installPath}.`,
+        'download'
+      );
+      if (currentUser) {
+        await loadUserData(authToken, currentUser.role);
+        await loadPublicData();
+      }
+    } catch (error) {
+      setDownloads((prev) =>
+        prev.map((item) => (item.id === task.id ? { ...item, status: 'failed' } : item))
+      );
       await apiRequest(`/api/downloads/${task.id}`, {
         method: 'PATCH',
         token: authToken,
-        body: { status: 'downloading', bytesDownloaded: offset, chunksCompleted },
-      });
-    }
-
-    const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-    const merged = new Uint8Array(totalLen);
-    let cursor = 0;
-    for (const c of chunks) {
-      merged.set(c, cursor);
-      cursor += c.byteLength;
-    }
-
-    const actualSha = await sha256Buffer(merged.buffer);
-    const verifyRes = await apiRequest<{ ok: boolean; verifiedSha256: boolean }>(`/api/downloads/${task.id}`, {
-      method: 'PATCH',
-      token: authToken,
-      body: {
-        status: 'completed',
-        bytesDownloaded: totalLen,
-        chunksCompleted: task.totalChunks,
-        actualSha256: actualSha,
-      },
-    });
-
-    setDownloads((prev) =>
-      prev.map((d) =>
-        d.id === task.id
-          ? {
-              ...d,
-              status: 'completed',
-              bytesDownloaded: totalLen,
-              chunksCompleted: task.totalChunks,
-              actualSha256: actualSha,
-              verifiedSha256: verifyRes.verifiedSha256,
-            }
-          : d
-      )
-    );
-
-    pushNotification(
-      'Descarga SHA-256 completada',
-      `${task.gameTitle} listo en CRAK LIBRARY.`,
-      'download'
-    );
-
-    if (currentUser) {
-      await loadUserData(authToken, currentUser.role);
-      await loadPublicData();
+        body: { status: 'failed' },
+      }).catch(() => undefined);
+      throw error;
     }
   }
 
   async function handleStartDownload(game: GameRecord) {
     if (!token || !currentUser) {
       setStage('login');
+      return;
+    }
+    if (!isNativeLauncher()) {
+      setBannerError('Para instalar archivos en Windows, abre ZY CRAK LAUNCHER (versión de escritorio Tauri). La vista web no escribe juegos en el disco.');
       return;
     }
     try {
@@ -334,28 +415,15 @@ export default function App() {
       });
       setDownloads((prev) => [created, ...prev]);
       setActiveScreen('downloads');
-      pushNotification('Descarga iniciada', `Transfiriendo ${game.title} desde ZY CRAK SERVER.`, 'download');
-      await executeChunkedDownload(created, token);
+      pushNotification('Instalación iniciada', `Descargando ${game.title} desde ZY CRAK SERVER.`, 'download');
+      await executeNativeInstall(created, game, token);
     } catch (err) {
       setBannerError((err as Error).message);
     }
   }
 
-  async function handlePauseResume(task: DownloadTask) {
-    if (!token) return;
-    if (task.status === 'paused') {
-      pausedDownloadsRef.current.delete(task.id);
-      setDownloads((prev) => prev.map((d) => (d.id === task.id ? { ...d, status: 'downloading' } : d)));
-      await executeChunkedDownload({ ...task, status: 'downloading' }, token);
-    } else {
-      pausedDownloadsRef.current.add(task.id);
-      setDownloads((prev) => prev.map((d) => (d.id === task.id ? { ...d, status: 'paused' } : d)));
-      await apiRequest(`/api/downloads/${task.id}`, {
-        method: 'PATCH',
-        token,
-        body: { status: 'paused' },
-      });
-    }
+  async function handlePauseResume(_task: DownloadTask) {
+    setBannerError('La pausa y reanudación de transferencias se añadirá en una siguiente fase del instalador nativo.');
   }
 
   async function handleLaunchGame(gameId: string) {
@@ -363,16 +431,47 @@ export default function App() {
       setStage('login');
       return;
     }
-    const res = await apiRequest<{ commandPreview: string; adapterType: string }>('/api/library/launch', {
-      method: 'POST',
-      token,
-      body: { gameId },
-    });
-    setLaunchFeedback(
-      `[Adaptador ${res.adapterType}] ${res.commandPreview} (Ejecución nativa de .exe activa dentro de Tauri 2 Desktop)`
-    );
-    setActiveScreen('library');
-    if (currentUser) await loadUserData(token, currentUser.role);
+    if (!isNativeLauncher()) {
+      setLaunchFeedback('Abre ZY CRAK LAUNCHER en Windows para ejecutar el videojuego.');
+      setActiveScreen('library');
+      return;
+    }
+
+    try {
+      const prepared = await apiRequest<{
+        commandPreview: string;
+        adapterType: string;
+        executable: string;
+        installPath: string;
+        installedVersion: string;
+        expectedSha256: string;
+        args: string[];
+      }>('/api/library/launch', {
+        method: 'POST',
+        token,
+        body: { gameId },
+      });
+      const processId = await launchGameWithTauri({
+        installRoot: installRootDir,
+        installDir: prepared.installPath,
+        expectedVersion: prepared.installedVersion,
+        expectedPackageSha256: prepared.expectedSha256,
+        executableName: prepared.executable,
+        adapterType: prepared.adapterType,
+        args: prepared.args,
+      });
+      await apiRequest('/api/library/launch-confirm', {
+        method: 'POST',
+        token,
+        body: { gameId, processId },
+      });
+      setLaunchFeedback(`Juego iniciado · ${prepared.adapterType} · PID ${processId}`);
+      setActiveScreen('library');
+      if (currentUser) await loadUserData(token, currentUser.role);
+    } catch (error) {
+      setLaunchFeedback((error as Error).message);
+      setActiveScreen('library');
+    }
   }
 
   async function handleToggleFavorite(gameId: string) {
@@ -404,6 +503,8 @@ export default function App() {
   if (stage === 'login') {
     return (
       <CrakLogin
+        lanServerUrl={lanServerUrl}
+        onServerUrlChange={updateLanServerUrl}
         adminClaimed={adminClaimed}
         envPasscodeConfigured={envPasscodeConfigured}
         onAuthenticated={async (nextToken, user) => {
@@ -715,8 +816,8 @@ export default function App() {
               telemetry={telemetry}
               packageModules={packageModules}
               onUpdateSettings={(nextUrl, nextRoot) => {
-                setLanServerUrl(nextUrl);
-                setInstallRootDir(nextRoot);
+                updateLanServerUrl(nextUrl);
+                updateInstallRootDir(nextRoot);
                 pushNotification('Ajustes LAN actualizados', `Endpoint: ${nextUrl}`, 'system');
               }}
               onOpenAdmin={() => setActiveScreen('admin')}
@@ -741,11 +842,12 @@ export default function App() {
                 setTelemetry(nextTel);
                 if (currentUser) await loadUserData(token, currentUser.role);
               }}
-              onAddGame={async (payload) => {
-                if (!token) return;
-                await apiRequest('/api/admin/games', { method: 'POST', token, body: payload });
+              onImportGame={async (file: File, metadata: GameImportMetadata): Promise<GameImportResult> => {
+                if (!token) throw new Error('Inicia sesión como administrador.');
+                const result = await apiUploadFile<GameImportResult>('/api/admin/games/import', file, metadata, token);
                 await loadPublicData();
                 if (currentUser) await loadUserData(token, currentUser.role);
+                return result;
               }}
               onToggleServer={async (serverId) => {
                 if (!token) return;

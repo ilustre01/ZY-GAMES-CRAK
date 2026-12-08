@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permisos base del cliente ZY CRAK Launcher.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

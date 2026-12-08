@@ -190,11 +190,16 @@ export function StoreView({
                   className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-[#39FF14] px-5 py-2.5 text-sm font-extrabold text-[#07090B] hover:bg-[#5BFF3B]"
                 >
                   <Download className="h-4 w-4" />
-                  <span>Descargar Paquete Local</span>
+                  <span>{selectedGame.isDemoPackage ? 'Instalar demo técnica' : 'Instalar paquete local'}</span>
                 </button>
               </div>
 
               <p className="text-sm leading-relaxed text-[#CBD5E1]">{selectedGame.description}</p>
+              {selectedGame.isDemoPackage && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200">
+                  Paquete de prueba del instalador. Se puede descargar e instalar para verificar el proceso, pero no contiene un videojuego ni un ejecutable jugable.
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center gap-4 text-xs text-[#94A3B8]">
                 {selectedGame.platforms.includes('windows') && (
