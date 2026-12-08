@@ -961,8 +961,8 @@ app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest
   const download = db.prepare(
     'SELECT * FROM downloads WHERE id = ? AND user_id = ? AND game_id = ?'
   ).get(downloadId, req.user!.sub, gameId) as Record<string, unknown> | undefined;
-  if (!download || String(download.status) !== 'completed') {
-    res.status(409).json({ error: 'La transferencia no está completada para esta cuenta y videojuego.' });
+  if (!download || !['downloading', 'completed'].includes(String(download.status))) {
+    res.status(409).json({ error: 'La transferencia no está en un estado válido para confirmar la instalación.' });
     return;
   }
 
@@ -972,14 +972,13 @@ app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest
     return;
   }
 
-  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string; packageFormat?: string };
+  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string; packageFormat?: string; packageKind?: string };
   const submittedHash = actualSha256.trim().toLowerCase();
   if (
     manifest.packageFormat !== 'zip' ||
     !manifest.manifestSha256 ||
     submittedHash !== String(manifest.manifestSha256).toLowerCase() ||
-    submittedHash !== String(download.expected_sha256).toLowerCase() ||
-    submittedHash !== String(download.actual_sha256).toLowerCase()
+    submittedHash !== String(download.expected_sha256).toLowerCase()
   ) {
     res.status(422).json({ error: 'La huella del paquete instalado no coincide con el manifiesto del servidor.' });
     return;
@@ -998,26 +997,65 @@ app.post('/api/library/install-confirm', requireAuth, (req: AuthenticatedRequest
     return;
   }
 
-  db.prepare(`
-    INSERT INTO library_entries (
-      user_id, game_id, installed, install_path, custom_args, play_time_minutes,
-      last_played_at, is_favorite, installed_version, integrity_status
-    ) VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
-    ON CONFLICT(user_id, game_id) DO UPDATE SET
-      installed = 1,
-      install_path = excluded.install_path,
-      installed_version = excluded.installed_version,
-      integrity_status = 'verified'
-  `).run(
-    req.user!.sub,
-    gameId,
-    sanitizedPath,
-    String(game.default_launch_args),
-    version
-  );
+  const totalBytes = Number(download.total_bytes);
+  const totalChunks = Number(download.total_chunks);
+  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0 || !Number.isSafeInteger(totalChunks) || totalChunks <= 0) {
+    res.status(409).json({ error: 'La tarea de descarga no contiene tamaños de paquete válidos.' });
+    return;
+  }
 
-  recordAuditLog(req.user!.username, 'GAME_INSTALLED', 'Game', gameId, `Instalación local confirmada en ${sanitizedPath}`);
-  res.status(201).json({ installed: true, installPath: sanitizedPath, version, integrityStatus: 'verified' });
+  const now = new Date().toISOString();
+  const wasCompleted = String(download.status) === 'completed';
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare(`
+      UPDATE downloads
+      SET status = 'completed', bytes_downloaded = ?, chunks_completed = ?,
+          actual_sha256 = ?, verified_sha256 = 0, updated_at = ?
+      WHERE id = ? AND user_id = ?
+    `).run(totalBytes, totalChunks, submittedHash, now, downloadId, req.user!.sub);
+
+    db.prepare(`
+      INSERT INTO library_entries (
+        user_id, game_id, installed, install_path, custom_args, play_time_minutes,
+        last_played_at, is_favorite, installed_version, integrity_status
+      ) VALUES (?, ?, 1, ?, ?, 0, NULL, 0, ?, 'verified')
+      ON CONFLICT(user_id, game_id) DO UPDATE SET
+        installed = 1,
+        install_path = excluded.install_path,
+        installed_version = excluded.installed_version,
+        integrity_status = 'verified'
+    `).run(
+      req.user!.sub,
+      gameId,
+      sanitizedPath,
+      String(game.default_launch_args),
+      version
+    );
+
+    if (!wasCompleted) {
+      db.prepare('UPDATE games SET total_downloads = total_downloads + 1 WHERE id = ?').run(gameId);
+    }
+
+    recordAuditLog(req.user!.username, 'GAME_INSTALLED', 'Game', gameId, `Instalación local confirmada en ${sanitizedPath}`);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Preserve the original transaction failure.
+    }
+    res.status(500).json({ error: `No se pudo sincronizar la instalación: ${(error as Error).message}` });
+    return;
+  }
+
+  res.status(201).json({
+    installed: true,
+    installPath: sanitizedPath,
+    version,
+    integrityStatus: 'verified',
+    demoPackage: manifest.packageKind === 'demo-fixture',
+  });
 });
 
 app.post('/api/library/launch-confirm', requireAuth, (req: AuthenticatedRequest, res) => {
