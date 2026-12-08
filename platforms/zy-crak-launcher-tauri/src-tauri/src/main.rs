@@ -532,3 +532,62 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("Error al iniciar ZY CRAK LAUNCHER");
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_slugs_are_restricted_to_safe_folder_names() {
+        assert!(is_safe_slug("voxel-realms-lan"));
+        assert!(is_safe_slug("game-01"));
+        assert!(!is_safe_slug("../windows"));
+        assert!(!is_safe_slug("VoxelRealms"));
+        assert!(!is_safe_slug("voxel realms"));
+        assert!(!is_safe_slug(""));
+    }
+
+    #[test]
+    fn archive_paths_reject_traversal_and_windows_special_names() {
+        assert_eq!(normalize_archive_path("data/config.json").unwrap(), "data/config.json");
+        assert!(normalize_archive_path("../outside.exe").is_err());
+        assert!(normalize_archive_path("C:/Windows/system.ini").is_err());
+        assert!(normalize_archive_path("folder\\file.exe").is_err());
+        assert!(normalize_archive_path("CON.txt").is_err());
+        assert!(normalize_archive_path(".zy-crak-install.json").is_err());
+    }
+
+    #[test]
+    fn manifest_rejects_duplicate_paths_and_invalid_hashes() {
+        let duplicate = vec![
+            PackageFileManifest {
+                relative_path: "game.exe".into(),
+                size_bytes: 4,
+                sha256: "a".repeat(64),
+            },
+            PackageFileManifest {
+                relative_path: "game.exe".into(),
+                size_bytes: 4,
+                sha256: "b".repeat(64),
+            },
+        ];
+        assert!(validate_manifest(&duplicate).is_err());
+
+        let invalid_hash = vec![PackageFileManifest {
+            relative_path: "game.exe".into(),
+            size_bytes: 4,
+            sha256: "not-a-hash".into(),
+        }];
+        assert!(validate_manifest(&invalid_hash).is_err());
+    }
+
+    #[test]
+    fn installer_only_accepts_private_or_local_server_addresses() {
+        assert!(validate_lan_server_url("http://192.168.1.10:3000").is_ok());
+        assert!(validate_lan_server_url("http://10.0.0.5:3000").is_ok());
+        assert!(validate_lan_server_url("http://localhost:3000").is_ok());
+        assert!(validate_lan_server_url("https://example.com").is_err());
+        assert!(validate_lan_server_url("file:///C:/games").is_err());
+    }
+}
