@@ -18,41 +18,44 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
    `server/db.ts` creates `.zycrak.bin` files from a JSON header and repeated SHA-256 bytes in `createLocalPackageArtifact()`. The seed metadata can show sizes such as multiple GB, while the generated file is only a small fixture. These packages must be clearly labeled as test fixtures and must never be presented as playable game installers.
 
 2. **The browser download flow does not write to disk.**  
-   `src/App.tsx` collects chunks into a `Uint8Array`, computes a hash, and reports completion. It does not persist those bytes to the configured game directory. The backend then creates/updates a library entry as installed. This can make a game appear installed even though no installation exists on the client.
+   `src/App.tsx` collects chunks into a `Uint8Array`, computes a hash, and reports completion. It does not persist those bytes to the configured game directory. The original `main` implementation also created an installed library entry based on a client-supplied hash. This review branch removes that false installed state. A native installer must still persist the package and verify the files on the client before the library can mark it installed.
 
-3. **The native launcher is not connected to the React UI.**  
+3. **A client-reported SHA-256 is not server verification.**  
+   A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256` or mark a game installed. A future native installer needs to verify the actual files written to disk and report installation state through an authenticated, constrained API.
+
+4. **The native launcher is not connected to the React UI.**  
    `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but `src/App.tsx` currently calls `/api/library/launch`, receives a command preview, and displays a message that implies native execution. The UI does not invoke the Tauri command. Add a runtime-aware Tauri bridge and only report launch success after the native process starts.
 
-4. **Private chat channel access is not isolated.**  
-   `GET /api/chat/messages` accepts a caller-selected `channelId` without authentication or membership checks. `POST /api/chat/messages` accepts caller-selected `channelType` and `channelId`, then broadcasts the message to every connected WebSocket client. Until direct, clan, and room permissions exist, restrict the active chat API to the public `global / lan-general` channel and reject other channel types. Add authenticated, membership-checked handlers before enabling private channels.
+5. **Private chat channel access was not isolated in the reviewed main commit.**  
+   The original `GET /api/chat/messages` accepted a caller-selected `channelId`, and POST accepted any caller-selected `channelType/channelId`. This review branch now restricts both endpoints to the public `global / lan-general` channel. Add authenticated membership checks before enabling direct, clan, or room channels.
 
-5. **Initial administrator claim is unsafe when no passcode is configured.**  
+6. **Initial administrator claim is unsafe when no passcode is configured.**  
    If `ZY_CRAK_ADMIN_PASSCODE` is empty, any client that reaches the LAN server can attempt the first admin claim. Require a strong one-time bootstrap secret before exposing the server to other devices. The current example environment and Windows guide should make this requirement prominent.
 
 ### P1/P2 — Architecture and operations
 
-6. **The active database differs from the advertised stack.**  
+7. **The active database differs from the advertised stack.**  
    The running backend imports `DatabaseSync` from `node:sqlite` in `server/db.ts`. The Docker Compose file previously started PostgreSQL and Redis, but the active server did not connect to either. The NestJS directory is also a scaffold, not the process that serves the UI/API. The deployment has been corrected in this branch to run the active SQLite application honestly; a later PostgreSQL migration must include a real adapter, migrations, and integration tests.
 
-7. **Large package streaming loaded the entire file into memory for every range request.**  
+8. **Large package streaming loaded the entire file into memory for every range request.**  
    The previous `/api/downloads/stream/:gameId` handler used `fs.readFileSync`, then sliced the buffer. This multiplies memory pressure for concurrent clients. The review branch changes it to stream only the requested byte range from disk and validates malformed/unsatisfiable Range headers.
 
-8. **The 200-client load test is a read-only smoke test, not a user-session test.**  
+9. **The 200-client load test is a read-only smoke test, not a user-session test.**  
    `tests/load_test_200_users.ts` runs 200 concurrent groups of unauthenticated GET requests to health, catalog, rooms, and ranks. It does not test registration/login, WebSockets, database writes, downloads, matchmaking, server processes, or streaming. Do not use it as proof of 200 concurrent authenticated users.
 
-9. **Some admin/server actions update database flags only.**  
+10. **Some admin/server actions update database flags only.**  
    The Internet control endpoint stores a setting; it does not change Windows Firewall or network routing. The game-server toggle endpoint flips a database status field; it does not launch or stop a game-server process. The streaming pair endpoint creates a session record but does not configure Sunshine. These screens must describe the actual scope until native service adapters are implemented.
 
-10. **Backup restore is incomplete.**  
+11. **Backup restore is incomplete.**  
     The backup endpoint exports several tables, but the restore endpoint currently restores only `system_settings`. Rename/label it as a partial settings restore or implement a validated, transactional full restore before claiming full backup recovery.
 
-11. **Telemetry includes placeholder values.**  
+12. **Telemetry includes placeholder values.**  
     Some GPU and storage measurements are constants, and the reported `maxUsersCapacity: 200` is a configured target rather than a measured capacity. Clearly label estimates/unsupported fields and replace them with actual host metrics before publishing capacity claims.
 
-12. **Tauri and Flutter are scaffolds, not verified distributables.**  
+13. **Tauri and Flutter are scaffolds, not verified distributables.**  
     Tauri Rust commands exist, but the frontend bridge and app packaging flow need completion and build verification. The Flutter directory contains initial Dart source but does not yet contain a complete generated Android platform project. Do not claim an APK or Windows installer is ready until the platform builds are run successfully.
 
-13. **The password hashing implementation is scrypt, not Argon2id.**  
+14. **The password hashing implementation is scrypt, not Argon2id.**  
     `server/auth.ts` uses Node's `crypto.scrypt`. Documentation and security claims must reflect the current algorithm until a reviewed migration to Argon2id is implemented.
 
 ## Changes made in the review branch
@@ -63,7 +66,9 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Corrected the root npm package name and test scripts.
 - Included Node.js ambient types in the TypeScript configuration.
 - Replaced full-file buffering in the download endpoint with range-based streaming and response validation.
+- Stopped trusting a client-submitted SHA-256 as server verification and stopped marking browser-only downloads as installed.
 - Restricted the current chat API to the public `global / lan-general` channel until proper private-channel authorization exists.
+- Added the persistent JWT secret to `.env.example`.
 - Clarified that the 200-client test is a read-only API smoke test.
 
 ## Recommended next implementation phases
