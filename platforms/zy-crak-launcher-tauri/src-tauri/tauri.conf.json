@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ZY GAMES CRAK",
+  "version": "1.0.0",
+  "identifier": "com.zygamescrak.launcher",
+  "build": {
+    "frontendDist": "../../../dist",
+    "devUrl": "http://localhost:3000"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ZY GAMES CRAK — ZY CRAK LAUNCHER",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 700,
+        "resizable": true
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "ZY GAMES CRAK"
+  }
+}

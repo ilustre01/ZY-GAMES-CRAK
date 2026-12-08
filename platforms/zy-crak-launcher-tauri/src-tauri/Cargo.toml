@@ -1,0 +1,18 @@
+[package]
+name = "zy-crak-launcher"
+version = "1.0.0"
+description = "ZY CRAK LAUNCHER — Cliente oficial de escritorio Windows para ZY GAMES CRAK"
+authors = ["ZY GAMES CRAK"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+hex = "0.4"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["stream"] }

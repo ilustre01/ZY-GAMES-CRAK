@@ -1,0 +1,4 @@
+# ZY CRAK SERVER — Reinicio limpio
+& "$PSScriptRoot\stop.ps1"
+Start-Sleep -Seconds 2
+& "$PSScriptRoot\start.ps1"

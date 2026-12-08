@@ -1,0 +1,63 @@
+services:
+  zy-crak-postgres:
+    image: postgres:16-alpine
+    container_name: zy-crak-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zy_games_crak
+      POSTGRES_USER: zycrak
+      POSTGRES_PASSWORD: ${ZY_CRAK_DB_PASSWORD:-changeme-local-lan}
+    volumes:
+      - zy_crak_pgdata:/var/lib/postgresql/data
+      - ../database/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  zy-crak-redis:
+    image: redis:7-alpine
+    container_name: zy-crak-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - zy_crak_redis:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  zy-crak-server:
+    image: node:22-alpine
+    container_name: zy-crak-server
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ../:/app
+      - zy_crak_packages:/app/zy-crak-data
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      ZY_CRAK_DATA_DIR: /app/zy-crak-data
+      ZY_CRAK_ADMIN_PASSCODE: ${ZY_CRAK_ADMIN_PASSCODE:-}
+      ZY_CRAK_JWT_SECRET: ${ZY_CRAK_JWT_SECRET:-}
+    command: sh -c "npm run build && npm run start"
+    depends_on:
+      - zy-crak-postgres
+      - zy-crak-redis
+    ports:
+      - "3000:3000"
+
+  zy-crak-nginx:
+    image: nginx:1.27-alpine
+    container_name: zy-crak-nginx
+    restart: unless-stopped
+    volumes:
+      - ./nginx/zy-crak-lan.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - zy-crak-server
+
+volumes:
+  zy_crak_pgdata:
+  zy_crak_redis:
+  zy_crak_packages:

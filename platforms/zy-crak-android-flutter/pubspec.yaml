@@ -1,0 +1,19 @@
+name: zy_crak_android
+description: ZY CRAK ANDROID — Aplicación APK oficial de ZY GAMES CRAK para red LAN local sin Internet.
+publish_to_none: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  web_socket_channel: ^3.0.1
+  crypto: ^3.0.5
+  url_launcher: ^6.3.1
+  path_provider: ^2.1.4
+
+flutter:
+  uses-material-design: true
