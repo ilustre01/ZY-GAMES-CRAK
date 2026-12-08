@@ -10,6 +10,7 @@ use std::net::{IpAddr};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tauri::ipc::Channel;
 use uuid::Uuid;
 use zip::ZipArchive;
