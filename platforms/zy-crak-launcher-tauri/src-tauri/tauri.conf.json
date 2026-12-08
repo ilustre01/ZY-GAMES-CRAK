@@ -21,7 +21,13 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "publisher": "ZY GAMES CRAK"
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "publisher": "ZY GAMES CRAK",
+    "icon": [
+      "icons/icon.ico"
+    ]
   }
 }
