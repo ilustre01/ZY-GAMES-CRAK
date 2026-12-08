@@ -28,3 +28,14 @@ jobs:
         run: npm test
       - name: Build frontend
         run: npm run build
+
+  launcher-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Compile native launcher and run installer safety tests
+        run: cargo test --manifest-path platforms/zy-crak-launcher-tauri/src-tauri/Cargo.toml
