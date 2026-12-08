@@ -53,7 +53,10 @@ export async function installGameWithTauri(
 }
 
 export async function launchGameWithTauri(request: {
+  installRoot: string;
   installDir: string;
+  expectedVersion: string;
+  expectedPackageSha256: string;
   executableName: string;
   adapterType: string;
   args: string[];
