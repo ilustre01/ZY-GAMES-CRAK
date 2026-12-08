@@ -64,6 +64,7 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Added this technical audit and prioritized remediation list.
 - Added a Dockerfile and changed Compose to build/run the active Express + SQLite application, rather than starting unused PostgreSQL/Redis containers.
 - Added a native Tauri ZIP installer with bounded disk streaming, package SHA-256, per-file manifest verification, path traversal/symlink checks, staging extraction, installation receipt, atomic folder publication, and Windows process launch.
+- Added an administrator ZIP32 import endpoint and panel with bounded streaming upload, archive structure/path validation, declared-executable checks, package/per-file SHA-256 manifests, and audit logging.
 - Added the desktop LAN endpoint setting, a restricted Tauri Windows CORS origin, and atomic download/library installation confirmation.
 - Corrected the root npm package name and test scripts.
 - Included Node.js ambient types in the TypeScript configuration.
@@ -80,16 +81,16 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 
 ## Installer-specific limitation
 
-The native installer pipeline is implemented for ZIP packages with a server-supplied manifest. Seed catalog entries are generated demo fixtures and contain no game executable. A separate administrator workflow to import an authorized game folder/ZIP, generate its per-file manifest and publish it into the catalog is still required before actual playable titles can be distributed through this store.
+The native installer pipeline is implemented for ZIP packages with a server-supplied manifest. Seed catalog entries are generated demo fixtures and contain no game executable. The review branch now adds an administrator ZIP32 importer (4 GiB upload cap) that validates archive paths and structure, checks the declared executable, streams per-file SHA-256 hashing, records the package manifest, and publishes a catalog entry. The admin's license declaration is self-attested and is not an independent legal verification; real authorized-package end-to-end testing remains outstanding.
 
 ## Recommended next implementation phases
 
-1. **Safe game distribution:** real, licensed packages; package manifests; per-file hashes; Tauri disk writes; atomic install staging; rollback; and install verification.
-2. **Native launcher bridge:** set and persist the LAN API base URL, CORS policy for the Tauri origin, invoke Tauri commands, and report process exit/status.
-3. **Security:** one-time bootstrap secret, authenticated WebSocket sessions, private-channel authorization, message access control, input validation, and rate limits.
+1. **Authorized package validation:** exercise the importer with an authorized real-world build, include negative ZIP fixtures, and test publishing plus downloading/installing on a Windows client. The current license declaration is self-attested only.
+2. **Native Windows release:** complete the MSI/NSIS packaging and test install, upgrade, uninstall, launch, and failure recovery on a physical Windows PC.
+3. **Security:** authenticated WebSocket sessions, private-channel authorization, message access control, dependency review, package-signing/trust policy, input validation, and rate limits.
 4. **Real service orchestration:** adapters that start/stop supervised game-server processes and verify process health.
 5. **Data platform:** choose SQLite for a small home server or complete a tested PostgreSQL/Redis integration before aiming at 200 active users.
-6. **Operational truth:** real system telemetry, tested backup/restore, offline dependency/image preparation, and repeatable Windows/Android release builds.
+6. **Operational truth:** real system telemetry, tested backup/restore, offline dependency/image preparation, and repeatable Android release builds.
 7. **Load validation:** add authenticated 200-client, WebSocket, mixed read/write, download-range, and soak tests, then publish measured throughput and latency on the target hardware.
 
 ## Verification status

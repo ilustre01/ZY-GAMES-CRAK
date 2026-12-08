@@ -94,7 +94,9 @@ npm run launcher:build
 
 The output should be produced under `platforms/zy-crak-launcher-tauri/src-tauri/target/release/bundle/`. This output path is the expected Tauri bundle location; this repository branch has not yet been run on a Windows desktop or packaged locally. The Windows CI job compiles the Rust launcher and runs its safety tests.
 
-**Important:** the catalog's generated ZIP packages are labelled demo fixtures. They contain a README and synthetic test data, not games or executables; the installer can verify and extract them, but they cannot be played. Publishing real games still requires a separate authorized package-import workflow and files you own or are licensed to distribute.
+**Demo packages remain test fixtures.** They contain a README and synthetic data, not a game or executable. The administrator panel now includes an authorized ZIP import flow; it accepts ZIP32 archives up to 4 GiB, verifies safe paths and archive structure, checks that the declared Windows executable exists, and generates a package SHA-256 plus per-file SHA-256 manifest. ZIP64 and multi-volume archives are not supported yet.
+
+See [docs/PACKAGE_IMPORT.md](docs/PACKAGE_IMPORT.md) for the import rules. The license checkbox and notice are an administrator declaration only: the application does not independently verify copyright ownership or license terms. Import only files you own or are explicitly authorized to distribute, and test trusted builds before offering them to other devices.
 
 When the desktop app opens, set the LAN server URL on the login screen. On the server PC use `http://127.0.0.1:3000`; on a different PC use the server's private LAN address, such as `http://192.168.1.10:3000`. The installation folder defaults to `C:\\ZyCrakGames` and can be changed in settings.
 
@@ -116,9 +118,9 @@ The supplied Nginx configuration currently serves HTTP on port 80. It does not c
 
 ## Known limitations — read before using
 
-- **Demo packages are placeholders.** `server/db.ts` generates small `.zycrak.bin` fixture files with synthetic content. Their displayed multi-gigabyte sizes are catalog metadata, not real game payloads. They are not playable games or installers.
-- **Downloads are not complete installations yet.** The browser flow assembles received data in memory; it does not persist the package into the configured Windows game directory.
-- **Native launch is not wired end-to-end.** A Rust Tauri command exists, but React currently receives a command preview only. The UI labels it as preparation and does not claim that a game process started.
+- **Seeded demo packages are placeholders.** They contain a README and synthetic test data, not playable games or installers.
+- **A browser-only session is not a native installation.** Real disk installation is supported by the Tauri Windows launcher; opening the website alone does not write game files into the local Windows install directory.
+- **Windows packaging and physical validation remain pending.** React is connected to the Tauri install/launch commands, but a signed MSI/NSIS release and end-to-end test on a physical Windows PC have not yet been completed.
 - **The Android directory is an early Flutter client**, not yet a complete, verified APK build.
 - **Game-server controls currently change database status fields.** They do not yet start/stop actual Minecraft, GTA, or other game-server processes.
 - **Streaming pairing currently creates a local session record.** It does not itself perform Sunshine/Moonlight pairing.
