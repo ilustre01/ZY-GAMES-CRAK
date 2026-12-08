@@ -34,7 +34,7 @@ From the repository root, in PowerShell:
 ```powershell
 Copy-Item .env.example .env
 # Edit .env and set non-empty, unique values for:
-# ZY_CRAK_ADMIN_PASSCODE
+# ZY_CRAK_ADMIN_PASSCODE (at least 16 characters; separate bootstrap code)
 # ZY_CRAK_JWT_SECRET (use a long random secret)
 
 npm install
@@ -43,7 +43,7 @@ npm run dev
 
 Open `http://localhost:3000`. From another device on the same private LAN, use the server PC's LAN IPv4 address, for example `http://192.168.1.10:3000`.
 
-**Important:** set a strong `ZY_CRAK_ADMIN_PASSCODE` before allowing other devices onto the LAN. If it is empty, the first administrator can be claimed by whoever reaches the server first. Keep the server behind a trusted private network and do not port-forward it to the public Internet.
+**Important:** set a unique `ZY_CRAK_ADMIN_PASSCODE` of at least 16 characters before allowing other devices onto the LAN. The first-admin screen asks for this bootstrap code separately from the administrator account password. If the code is missing or too short, the server refuses the initial admin claim. Keep `ZY_CRAK_JWT_SECRET` stable across restarts and do not port-forward the server to the public Internet.
 
 For a production-style local run after building:
 
