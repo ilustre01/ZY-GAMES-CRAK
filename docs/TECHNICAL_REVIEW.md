@@ -23,14 +23,14 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 3. **A client-reported SHA-256 is not server verification.**  
    A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256` or mark a game installed. A future native installer needs to verify the actual files written to disk and report installation state through an authenticated, constrained API.
 
-5. **The native launcher is not connected to the React UI.**  
+4. **The native launcher is not connected to the React UI.**  
    `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but `src/App.tsx` currently calls `/api/library/launch`, receives a command preview, and displays a message that implies native execution. The UI does not invoke the Tauri command. Add a runtime-aware Tauri bridge and only report launch success after the native process starts.
 
 5. **Private chat channel access was not isolated in the reviewed main commit.**  
    The original `GET /api/chat/messages` accepted a caller-selected `channelId`, and POST accepted any caller-selected `channelType/channelId`. This review branch now restricts both endpoints to the public `global / lan-general` channel. Add authenticated membership checks before enabling direct, clan, or room channels.
 
-6. **Initial administrator claim is unsafe when no passcode is configured.**  
-   If `ZY_CRAK_ADMIN_PASSCODE` is empty, any client that reaches the LAN server can attempt the first admin claim. Require a strong one-time bootstrap secret before exposing the server to other devices. The current example environment and Windows guide should make this requirement prominent.
+6. **Initial administrator claim was unsafe when no passcode was configured.**  
+   In the reviewed `main` commit, an empty `ZY_CRAK_ADMIN_PASSCODE` allowed the first reachable LAN client to claim the administrator. This review branch now requires a separate bootstrap code of at least 16 characters before first-admin claim and explains the requirement in CRAK LOGIN and the setup guides.
 
 ### P1/P2 — Architecture and operations
 
