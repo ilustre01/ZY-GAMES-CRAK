@@ -21,7 +21,8 @@ async function simulateUserSession(index: number): Promise<{ ok: boolean; latenc
 }
 
 async function runLoadTest() {
-  console.log(`[ZY CRAK LOAD TEST] Iniciando prueba de carga con ${CONCURRENT_USERS} usuarios simultáneos contra ${BASE_URL}...`);
+  console.log(`[ZY CRAK API SMOKE] Iniciando ${CONCURRENT_USERS} clientes virtuales de solo lectura contra ${BASE_URL}...`);
+  console.log('[ZY CRAK API SMOKE] Esta prueba NO valida sesiones autenticadas, WebSockets, escrituras, descargas, streaming ni capacidad real de 200 usuarios.');
   const t0 = performance.now();
   const results = await Promise.all(
     Array.from({ length: CONCURRENT_USERS }, (_, idx) => simulateUserSession(idx + 1))
@@ -33,11 +34,11 @@ async function runLoadTest() {
   assert.equal(results.length, CONCURRENT_USERS);
   assert.ok(results.every((r) => r.ok));
   console.log(
-    `[ZY CRAK LOAD TEST] ÉXITO: ${results.length}/${CONCURRENT_USERS} sesiones completadas en ${elapsedMs.toFixed(1)} ms (latencia promedio ${avgLatency.toFixed(1)} ms, máxima ${maxLatency.toFixed(1)} ms).`
+    `[ZY CRAK API SMOKE] ÉXITO: ${results.length}/${CONCURRENT_USERS} sesiones completadas en ${elapsedMs.toFixed(1)} ms (latencia promedio ${avgLatency.toFixed(1)} ms, máxima ${maxLatency.toFixed(1)} ms).`
   );
 }
 
 runLoadTest().catch((err) => {
-  console.error('[ZY CRAK LOAD TEST] ERROR:', err);
+  console.error('[ZY CRAK API SMOKE] ERROR:', err);
   process.exit(1);
 });
