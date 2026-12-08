@@ -22,6 +22,7 @@ export function CrakLogin({
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [bootstrapPasscode, setBootstrapPasscode] = useState('');
   const [deviceName, setDeviceName] = useState('PC Escritorio LAN');
   const [platform, setPlatform] = useState<'windows' | 'android'>('windows');
   const [loading, setLoading] = useState(false);
@@ -49,6 +50,7 @@ export function CrakLogin({
           username,
           displayName: displayName || username,
           password,
+          ...(mode === 'claim-admin' ? { bootstrapPasscode } : {}),
           deviceName,
           platform,
         },
@@ -150,8 +152,8 @@ export function CrakLogin({
           {mode === 'claim-admin' && !adminClaimed && (
             <div className="mt-4 rounded-lg border border-[#39FF14]/35 bg-[#39FF14]/5 p-3 text-xs text-[#E2E8F0]">
               {envPasscodeConfigured
-                ? 'Passcode maestro activo en el servidor. Ingresa la clave maestra para reclamar ZY CRAK ADMIN.'
-                : 'Primer arranque: crea el usuario Administrador Maestro local para controlar ZY GAMES CRAK.'}
+                ? 'Introduce el código inicial configurado en .env. Después podrás elegir una contraseña independiente para tu cuenta de administrador.'
+                : 'Primero configura ZY_CRAK_ADMIN_PASSCODE con al menos 16 caracteres en el archivo .env del servidor y reinicia ZY CRAK SERVER. El formulario se habilitará al volver a cargar esta pantalla.'}
             </div>
           )}
 
@@ -183,6 +185,25 @@ export function CrakLogin({
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Ej. CrakMaster"
+                  className="mt-1.5 w-full rounded-lg border border-white/15 bg-[#07090B] px-3.5 py-2.5 text-sm text-white placeholder-[#64748B] focus:border-[#39FF14] focus:outline-none"
+                />
+              </div>
+            )}
+
+            {mode === 'claim-admin' && envPasscodeConfigured && (
+              <div>
+                <label htmlFor="admin-bootstrap-passcode" className="block text-xs font-medium text-[#CBD5E1]">
+                  Código inicial de administrador (.env)
+                </label>
+                <input
+                  id="admin-bootstrap-passcode"
+                  type="password"
+                  required
+                  minLength={16}
+                  value={bootstrapPasscode}
+                  onChange={(e) => setBootstrapPasscode(e.target.value)}
+                  autoComplete="off"
+                  placeholder="Código de 16 caracteres o más"
                   className="mt-1.5 w-full rounded-lg border border-white/15 bg-[#07090B] px-3.5 py-2.5 text-sm text-white placeholder-[#64748B] focus:border-[#39FF14] focus:outline-none"
                 />
               </div>
@@ -243,7 +264,7 @@ export function CrakLogin({
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || (mode === 'claim-admin' && !envPasscodeConfigured)}
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#39FF14] px-4 py-3 text-sm font-extrabold text-[#07090B] transition-colors hover:bg-[#5BFF3B] disabled:opacity-60"
             >
               {mode === 'claim-admin' ? (
