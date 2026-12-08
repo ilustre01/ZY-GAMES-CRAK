@@ -23,7 +23,7 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 3. **A client-reported SHA-256 is not server verification.**  
    A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256` or mark a game installed. A future native installer needs to verify the actual files written to disk and report installation state through an authenticated, constrained API.
 
-4. **The native launcher is not connected to the React UI.**  
+5. **The native launcher is not connected to the React UI.**  
    `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but `src/App.tsx` currently calls `/api/library/launch`, receives a command preview, and displays a message that implies native execution. The UI does not invoke the Tauri command. Add a runtime-aware Tauri bridge and only report launch success after the native process starts.
 
 5. **Private chat channel access was not isolated in the reviewed main commit.**  
