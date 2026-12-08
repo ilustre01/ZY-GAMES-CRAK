@@ -24,7 +24,7 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
    A browser can submit any hash value to the API. The review branch no longer trusts that value to set `verified_sha256` or mark a game installed. A future native installer needs to verify the actual files written to disk and report installation state through an authenticated, constrained API.
 
 4. **The native launcher is not connected to the React UI.**  
-   `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but `src/App.tsx` currently calls `/api/library/launch`, receives a command preview, and displays a message that implies native execution. The UI does not invoke the Tauri command. Add a runtime-aware Tauri bridge and only report launch success after the native process starts.
+   `platforms/zy-crak-launcher-tauri/src-tauri/src/main.rs` exposes `launch_game_with_adapter`, but the current React UI does not invoke that Tauri command. The review branch corrects the misleading behavior: the API now returns `launched: false` with a command preview, and neither the API nor UI records time played until a native process is confirmed. Add the runtime-aware Tauri bridge and process lifecycle reporting as a later phase.
 
 5. **Private chat channel access was not isolated in the reviewed main commit.**  
    The original `GET /api/chat/messages` accepted a caller-selected `channelId`, and POST accepted any caller-selected `channelType/channelId`. This review branch now restricts both endpoints to the public `global / lan-general` channel. Add authenticated membership checks before enabling direct, clan, or room channels.
@@ -69,7 +69,11 @@ The repository has a substantial UI and a broad first-pass API, but it is still 
 - Stopped trusting a client-submitted SHA-256 as server verification and stopped marking browser-only downloads as installed.
 - Restricted the current chat API to the public `global / lan-general` channel until proper private-channel authorization exists.
 - Added the persistent JWT secret to `.env.example`.
+- Required a separate first-admin bootstrap code of at least 16 characters.
+- Moved browser byte formatting into a browser-safe module and removed Node-only imports from the React library/download components.
+- Changed the launch endpoint to return a preparation preview without claiming that a game process started.
 - Clarified that the 200-client test is a read-only API smoke test.
+- Aligned esbuild with the peer range required by Vite 8 after the first CI run exposed a dependency conflict.
 
 ## Recommended next implementation phases
 
