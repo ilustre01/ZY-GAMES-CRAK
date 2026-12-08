@@ -21,9 +21,9 @@
    .\scripts\windows\install.ps1
    ```
 
-3. Edita el archivo `.env` recién creado y define valores largos y únicos para:
-   - `ZY_CRAK_ADMIN_PASSCODE`
-   - `ZY_CRAK_JWT_SECRET`
+3. Edita el archivo `.env` recién creado y define valores largos, únicos y privados para:
+   - `ZY_CRAK_ADMIN_PASSCODE`: mínimo 16 caracteres. El formulario inicial de CRAK LOGIN lo solicitará por separado de la contraseña de la cuenta.
+   - `ZY_CRAK_JWT_SECRET`: secreto aleatorio persistente; consérvalo al reiniciar el servidor.
 
 4. Inicia el servidor:
 
