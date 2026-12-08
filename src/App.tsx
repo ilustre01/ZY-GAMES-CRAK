@@ -325,23 +325,6 @@ export default function App() {
         }
       );
 
-      const completion = await apiRequest<{
-        ok: boolean;
-        clientHashMatchesExpected: boolean;
-      }>(`/api/downloads/${task.id}`, {
-        method: 'PATCH',
-        token: authToken,
-        body: {
-          status: 'completed',
-          bytesDownloaded: result.bytesDownloaded,
-          chunksCompleted: task.totalChunks,
-          actualSha256: result.actualSha256,
-        },
-      });
-
-      if (!completion.clientHashMatchesExpected) {
-        throw new Error('El servidor no pudo asociar la transferencia con el hash esperado.');
-      }
 
       try {
         await apiRequest('/api/library/install-confirm', {
