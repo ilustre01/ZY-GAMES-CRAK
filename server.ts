@@ -197,10 +197,11 @@ app.get('/api/auth/bootstrap-status', (_req, res) => {
 
 app.post('/api/auth/claim-admin', rateLimit(15, 60_000), async (req, res) => {
   try {
-    const { username, displayName, password } = req.body as {
+    const { username, displayName, password, bootstrapPasscode } = req.body as {
       username?: string;
       displayName?: string;
       password?: string;
+      bootstrapPasscode?: string;
     };
 
     const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get();
@@ -220,9 +221,14 @@ app.post('/api/auth/claim-admin', rateLimit(15, 60_000), async (req, res) => {
       return;
     }
 
-    const envConfigured = isEnvAdminPasscodeConfigured();
-    if (envConfigured && !verifyEnvAdminPasscode(password)) {
-      res.status(403).json({ error: 'La contraseña maestra configurada en el entorno no coincide.' });
+    if (!isEnvAdminPasscodeConfigured()) {
+      res.status(503).json({
+        error: 'Configura ZY_CRAK_ADMIN_PASSCODE con al menos 16 caracteres en .env y reinicia el servidor antes de reclamar el administrador.',
+      });
+      return;
+    }
+    if (!verifyEnvAdminPasscode(bootstrapPasscode || '')) {
+      res.status(403).json({ error: 'El código inicial de administrador no coincide.' });
       return;
     }
 
