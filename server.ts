@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Transform } from 'node:stream';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -653,8 +654,8 @@ app.post('/api/downloads/start', requireAuth, (req: AuthenticatedRequest, res) =
   });
 });
 
-// Transmisión real por bloques (HTTP Range) con control de velocidad y hash SHA-256
-app.get('/api/downloads/stream/:gameId', requireAuth, async (req: AuthenticatedRequest, res) => {
+// Transmisión HTTP Range desde disco. No carga el paquete completo en RAM por petición.
+app.get('/api/downloads/stream/:gameId', requireAuth, (req: AuthenticatedRequest, res) => {
   const game = db.prepare('SELECT * FROM games WHERE id = ?').get(req.params.gameId) as
     | Record<string, unknown>
     | undefined;
@@ -663,44 +664,114 @@ app.get('/api/downloads/stream/:gameId', requireAuth, async (req: AuthenticatedR
     return;
   }
 
-  const filename = String(game.package_filename);
-  const filePath = path.resolve(getPackagesDir(), filename);
-  if (!filePath.startsWith(getPackagesDir() + path.sep) || !fs.existsSync(filePath)) {
+  const packagesDir = path.resolve(getPackagesDir());
+  const candidatePath = path.resolve(packagesDir, String(game.package_filename));
+  if (!candidatePath.startsWith(packagesDir + path.sep) || !fs.existsSync(candidatePath)) {
     res.status(404).json({ error: 'Archivo binario no disponible en almacenamiento local.' });
     return;
   }
 
-  const speedLimitKbps = Math.max(0, Number(req.query.speedLimitKbps || 0));
-  const buffer = fs.readFileSync(filePath);
-  const expectedSha256 = computeSha256(buffer);
+  let filePath: string;
+  try {
+    filePath = fs.realpathSync(candidatePath);
+    const realPackagesDir = fs.realpathSync(packagesDir);
+    if (!filePath.startsWith(realPackagesDir + path.sep)) {
+      res.status(404).json({ error: 'Ruta de paquete fuera del almacenamiento permitido.' });
+      return;
+    }
+  } catch {
+    res.status(404).json({ error: 'Archivo binario no disponible en almacenamiento local.' });
+    return;
+  }
+
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile()) {
+    res.status(404).json({ error: 'El paquete solicitado no es un archivo regular.' });
+    return;
+  }
 
   const rangeHeader = req.headers.range;
   let start = 0;
-  let end = buffer.length - 1;
+  let end = stat.size - 1;
   if (rangeHeader) {
-    const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
-    if (match) {
-      start = Number(match[1]);
-      if (match[2]) end = Math.min(buffer.length - 1, Number(match[2]));
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match || (!match[1] && !match[2]) || stat.size === 0) {
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      res.status(416).end();
+      return;
     }
+
+    if (match[1]) {
+      start = Number(match[1]);
+      end = match[2] ? Number(match[2]) : stat.size - 1;
+    } else {
+      const suffixLength = Number(match[2]);
+      if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+        res.setHeader('Content-Range', `bytes */${stat.size}`);
+        res.status(416).end();
+        return;
+      }
+      start = Math.max(0, stat.size - suffixLength);
+    }
+
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) {
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      res.status(416).end();
+      return;
+    }
+
+    end = Math.min(end, stat.size - 1);
     res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${buffer.length}`);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
   } else {
     res.status(200);
   }
 
-  const slice = buffer.subarray(start, end + 1);
+  const contentLength = stat.size === 0 ? 0 : end - start + 1;
+  const speedLimitKbps = Math.max(0, Math.floor(Number(req.query.speedLimitKbps || 0)) || 0);
+  const manifest = JSON.parse(String(game.manifest_json)) as { manifestSha256?: string };
+
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Length', slice.length);
-  res.setHeader('X-ZY-CRAK-SHA256', expectedSha256);
-
-  const chunkSize = 65536;
-  const delayMs = calculateChunkDelayMs(chunkSize, speedLimitKbps);
-  if (delayMs > 0 && delayMs <= 400) {
-    await new Promise((r) => setTimeout(r, delayMs));
+  res.setHeader('Content-Length', contentLength);
+  if (manifest.manifestSha256) {
+    res.setHeader('X-ZY-CRAK-SHA256', manifest.manifestSha256);
   }
-  res.send(slice);
+
+  if (contentLength === 0) {
+    res.end();
+    return;
+  }
+
+  const fileStream = fs.createReadStream(filePath, {
+    start,
+    end,
+    highWaterMark: 65536,
+  });
+
+  fileStream.on('error', (error) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'No se pudo leer el paquete local.' });
+    } else {
+      res.destroy(error);
+    }
+  });
+
+  if (speedLimitKbps > 0) {
+    const throttle = new Transform({
+      transform(chunk: Buffer, _encoding: BufferEncoding, callback) {
+        const delayMs = calculateChunkDelayMs(chunk.length, speedLimitKbps);
+        if (delayMs > 0) {
+          setTimeout(() => callback(null, chunk), delayMs);
+        } else {
+          callback(null, chunk);
+        }
+      },
+    });
+    fileStream.pipe(throttle).pipe(res);
+  } else {
+    fileStream.pipe(res);
+  }
 });
 
 app.patch('/api/downloads/:id', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1313,10 +1384,19 @@ app.get('/api/achievements', requireAuth, (req: AuthenticatedRequest, res) => {
 });
 
 app.get('/api/chat/messages', (req, res) => {
+  const channelType = typeof req.query.channelType === 'string' ? req.query.channelType : 'global';
   const channelId = typeof req.query.channelId === 'string' ? req.query.channelId : 'lan-general';
+
+  // Only the public lobby is implemented. Direct, clan and room channels must
+  // remain unavailable until per-channel authentication and membership checks exist.
+  if (channelType !== 'global' || channelId !== 'lan-general') {
+    res.status(403).json({ error: 'Este canal no está habilitado. Solo está disponible el chat público LAN.' });
+    return;
+  }
+
   const rows = db
-    .prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC LIMIT 80')
-    .all(channelId) as Array<Record<string, unknown>>;
+    .prepare("SELECT * FROM messages WHERE channel_type = 'global' AND channel_id = 'lan-general' ORDER BY created_at ASC LIMIT 80")
+    .all() as Array<Record<string, unknown>>;
 
   res.json(
     rows.map((r) => ({
@@ -1343,12 +1423,19 @@ app.post('/api/chat/messages', requireAuth, rateLimit(40, 60_000), (req: Authent
     return;
   }
 
+  const resolvedChannelType = channelType || 'global';
+  const resolvedChannelId = channelId || 'lan-general';
+  if (resolvedChannelType !== 'global' || resolvedChannelId !== 'lan-general') {
+    res.status(403).json({ error: 'Solo está habilitado el canal público LAN hasta implementar permisos por canal.' });
+    return;
+  }
+
   const msg = {
     id: crypto.randomUUID(),
     senderUsername: req.user!.username,
     senderRole: req.user!.role,
-    channelType: channelType || 'global',
-    channelId: channelId || 'lan-general',
+    channelType: 'global',
+    channelId: 'lan-general',
     content: cleanContent,
     createdAt: new Date().toISOString(),
   };
